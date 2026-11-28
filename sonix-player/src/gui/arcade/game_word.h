@@ -5,6 +5,7 @@
 
 #include "src/gui/shell/gui.h"
 
+bool game_word_has_saved(void);
 void game_word_open(gui_config_t *cfg);
 void game_word_hub_status(int *puzzle_num_out, int *streak_out, bool *solved_today_out, int *in_progress_row_out);
 

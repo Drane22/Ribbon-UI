@@ -1786,6 +1786,7 @@ bool cover_load_shared(const char *filepath, int player_w, int player_h, int siz
 	ok = make_scaled(&raw, size, size, COVER_FIT_COVER, out);
 	raw_free(&raw);
 	if (ok) {
+		out->source_id = tones.source_id;
 		out->has_tone = tones.has_tone;
 		out->tone = tones.tone;
 		out->tone_luma = tones.tone_luma;
@@ -1833,6 +1834,7 @@ bool cover_load_carousel(const char *filepath, int player_w, int player_h, int p
 	ok = make_scaled(&raw, preview_box, preview_box, COVER_FIT_PLAYER, out);
 	raw_free(&raw);
 	if (ok) {
+		out->source_id = tones.source_id;
 		out->has_tone = tones.has_tone;
 		out->tone = tones.tone;
 		out->tone_luma = tones.tone_luma;
@@ -1850,6 +1852,7 @@ bool cover_scaled_copy(const cover_image_t *src, int size, cover_image_t *out) {
 	bool ok = make_scaled(&raw, size, size, COVER_FIT_COVER, out);
 	raw_free(&raw);
 	if (ok) {
+		out->source_id = src->source_id;
 		out->has_tone = src->has_tone;
 		out->tone = src->tone;
 		out->tone_luma = src->tone_luma;
@@ -2883,6 +2886,7 @@ static void cover_tone_store(uint64_t id, const cover_image_t *img) {
 // picture and written down. An id of 0 is a picture the id does not describe,
 // whose colour is worked out and not kept.
 static void cover_tone_attach(uint64_t id, cover_image_t *img) {
+	img->source_id = id;
 	img->has_tone = false;
 	if (!img->pixels) {
 		return;

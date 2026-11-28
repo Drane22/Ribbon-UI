@@ -1433,7 +1433,7 @@ static lv_display_t *init_host_display(void) {
 		fprintf(stderr, "Error: Failed to create SDL2 window\n");
 		return NULL;
 	}
-	lv_sdl_window_set_title(disp, "Sonix Player Simulator");
+	lv_sdl_window_set_title(disp, "Ribbon UI Simulator");
 
 	// Fit 480x800 cleanly onto shorter VM / laptop desktops (e.g. 1280x800 in VirtualBox)
 	// using exact multiples of 1/20 so 480, 720 and 800 stay integer pixel sizes.
@@ -2680,9 +2680,6 @@ int main(int argc, char **argv) {
 	powersettings_apply();
 	settings_apply_screen_off();
 
-	// Minimalist Sonix Atelier cold-boot reveal (skipped during first-boot wizard
-	// or when disabled in Settings > Appearance; never replayed on standby wake).
-	startup_anim_start(&gui_cfg, gui_first_boot_active());
 
 #ifndef HOST_BUILD
 	// Bluetooth off. A firmware whose /etc/init.d/S80_bt_init has not been
@@ -2724,6 +2721,7 @@ int main(int argc, char **argv) {
 	watchdog_start();
 
 	printf("Entering main event loop...\n");
+	startup_anim_start(&gui_cfg);
 	while (running) {
 		ui_heartbeat++;
 		uint32_t time_till_next = lv_timer_handler();
@@ -2740,6 +2738,7 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	config_save();
 	printf("\n");
 
 	return 0;

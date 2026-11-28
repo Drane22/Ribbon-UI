@@ -6,7 +6,15 @@
 
 #include "lvgl/lvgl.h"
 
-// Sonix Atelier — Ambient Edition colour tokens for Now Playing & Lyrics.
+typedef struct {
+	lv_color_t left;
+	lv_color_t right;
+} ambient_wash_t;
+
+// Two subdued colours sampled from the decoded sleeve, with a preference for distinct hues.
+ambient_wash_t ambient_cover_wash(const lv_image_dsc_t *cover);
+
+// Colour tokens for Now Playing and Lyrics.
 //
 // Predominantly dark surfaces with restrained album-derived hue in Adaptive
 // mode, or the signature Slate/Ice fixed palette (#10141B / #202A36 / #B9DCFA)

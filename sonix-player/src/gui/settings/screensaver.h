@@ -5,13 +5,9 @@
 
 #include "src/gui/shell/gui.h"
 
-// The screensaver: what the panel shows for a moment when it lights back up.
-// The loaded track's artwork fills the screen, and underneath it a strip of
-// the blurred cover carries the title, the artist and the time in large
-// figures. A chevron pointing up says how to get rid of it: swipe up.
-//
-// The artwork is borrowed from the player, which has already decoded it for
-// the current track -- nothing is decoded here, so a wake stays instant.
+// The wake screen centres the complete album sleeve between a clock and the
+// track credits. Album mode borrows decoded player artwork. Folder mode
+// shows a prepared photo with its own caption strip. Swipe up to dismiss.
 
 void screensaver_init(gui_config_t *cfg);
 

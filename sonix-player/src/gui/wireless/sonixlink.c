@@ -160,11 +160,6 @@ static void publish_queue_window(void) {
 	if (generation == last_generation && position == last_position && count == last_count && wanted == last_wanted) {
 		return;
 	}
-	last_generation = generation;
-	last_position = position;
-	last_count = count;
-	last_wanted = wanted;
-
 	int first = wanted >= 0 ? wanted : position > 0 ? position - 20 : 0;
 	if (first < 0) {
 		first = 0;
@@ -180,24 +175,28 @@ static void publish_queue_window(void) {
 	// as static storage it would sit in the resident set of every run of the
 	// player, for a page most people never open.
 	enum { PATH_MAX_HERE = 512 };
-	char *paths = malloc((size_t)SONIXLINK_QUEUE_WINDOW * PATH_MAX_HERE);
-	const char **pointers = malloc(sizeof(char *) * SONIXLINK_QUEUE_WINDOW);
-	if (!paths || !pointers) {
+	int written = LV_MIN(SONIXLINK_QUEUE_WINDOW, count - first);
+	char *paths = written ? malloc((size_t)written * PATH_MAX_HERE) : NULL;
+	const char **pointers = written ? malloc((size_t)written * sizeof(*pointers)) : NULL;
+	if (written && (!paths || !pointers)) {
 		free(paths);
 		free(pointers);
 		return;
 	}
 
-	int written = 0;
-	for (int i = 0; i < SONIXLINK_QUEUE_WINDOW && first + i < count; i++) {
-		char *slot = paths + (size_t)written * PATH_MAX_HERE;
+	for (int i = 0; i < written; i++) {
+		char *slot = paths + (size_t)i * PATH_MAX_HERE;
 		if (!playlist_path_at(first + i, slot, PATH_MAX_HERE)) {
 			slot[0] = '\0';
 		}
-		pointers[written] = slot;
-		written++;
+		pointers[i] = slot;
 	}
-	sonixlink_publish_queue(count, position, first, pointers, written, generation);
+	if (sonixlink_publish_queue(count, position, first, pointers, written, generation)) {
+		last_generation = generation;
+		last_position = position;
+		last_count = count;
+		last_wanted = wanted;
+	}
 	free(paths);
 	free(pointers);
 }
@@ -244,7 +243,18 @@ static void publish_state(void) {
 	// wants is how much the library holds.
 	s.scanning = library_scan_running();
 	s.scan_count = (unsigned)library_scan_found();
-	s.track_count = (unsigned)(s.scanning ? 0 : library_track_count());
+	// Card changes, scans and deletions advance the media revision. A phone
+	// following playback needs the count again only when the library changes.
+	static unsigned media_seen;
+	static unsigned track_count;
+	if (!s.scanning) {
+		unsigned revision = library_revision(LIBRARY_LIST_TRACKS);
+		if (revision != media_seen) {
+			track_count = (unsigned)library_track_count();
+			media_seen = revision;
+		}
+		s.track_count = track_count;
+	}
 	// A star set anywhere -- the player's own screens included -- moves the
 	// favourites revision, and the remembered answer goes with it.
 	static unsigned favourites_seen;
@@ -925,7 +935,7 @@ void sonixlink_page_init(gui_config_t *cfg) {
 	settingsrow_toggle(container, "sonixlink", &toggle, toggle_changed_cb);
 
 	glyph = lv_image_create(container);
-	lv_image_set_src(glyph, &icon_sonixlink_page);
+	theme_bind_artwork(glyph, &icon_sonixlink_page);
 	lv_obj_set_style_margin_top(glyph, 40, 0);
 
 	status_label = lv_label_create(container);

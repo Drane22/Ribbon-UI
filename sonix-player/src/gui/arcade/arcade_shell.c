@@ -1,4 +1,5 @@
 #include "arcade_shell.h"
+#include "game_word.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -213,18 +214,7 @@ bool arcade_game_has_saved_run(const char *game_id) {
 		return false;
 	}
 	if (strcmp(game_id, "word") == 0) {
-		time_t now = time(NULL);
-		struct tm today;
-		localtime_r(&now, &today);
-		long day_id = (long)((today.tm_year + 1900) * 1000 + today.tm_yday + 1);
-		if (config_get_int("word", "completed", 0) == day_id) {
-			return false;
-		}
-		if (config_get_int("word", "day", 0) == day_id) {
-			const char *g = config_get("word", "guesses", "");
-			return g && g[0] != '\0';
-		}
-		return false;
+		return game_word_has_saved();
 	}
 	char key[64];
 	snprintf(key, sizeof(key), "%s_saved", game_id);
@@ -413,7 +403,9 @@ static void style_card(lv_obj_t *card, const theme_palette_t *pal) {
 		return;
 	}
 	lv_obj_set_style_bg_color(card, pal->surface, 0);
-	lv_obj_set_style_bg_opa(card, 248, 0);
+	lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_VER, 0);
+	lv_obj_set_style_bg_grad_color(card, pal->elevated, 0);
+	lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_color(card, pal->border, 0);
 	lv_obj_set_style_border_width(card, 1, 0);
 	lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
@@ -443,11 +435,12 @@ static void apply_shell_theme(arcade_shell_t *s) {
 	lv_obj_set_style_bg_color(s->screen, pal->screen_bg, 0);
 
 	// HUD styling
+	lv_obj_set_style_bg_color(s->hud_score_label, pal->surface, 0);
 	lv_obj_set_style_bg_color(s->hud_best_pill, pal->surface, 0);
 	lv_obj_set_style_bg_opa(s->hud_best_pill, 215, 0);
 	lv_obj_set_style_border_color(s->hud_best_pill, pal->border, 0);
 	lv_obj_set_style_text_color(s->hud_best_label, pal->text_secondary, 0);
-	lv_obj_set_style_text_color(s->hud_score_label, (!s->ops.title_in_hud || s->ops.dark_backdrop) ? lv_color_white() : pal->text_primary, 0);
+	lv_obj_set_style_text_color(s->hud_score_label, (s->ops.title_in_hud && s->ops.dark_backdrop) ? lv_color_white() : pal->text_primary, 0);
 
 	lv_obj_set_style_bg_color(s->hud_sub_pill, pal->surface, 0);
 	lv_obj_set_style_bg_opa(s->hud_sub_pill, 215, 0);
@@ -916,7 +909,7 @@ static lv_obj_t *make_modal_card(lv_obj_t *parent, int w) {
 	lv_obj_t *card = lv_obj_create(parent);
 	lv_obj_set_width(card, w);
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
-	lv_obj_set_style_radius(card, 24, 0);
+	lv_obj_set_style_radius(card, THEME_RADIUS_CARD, 0);
 	lv_obj_set_style_pad_hor(card, 24, 0);
 	lv_obj_set_style_pad_ver(card, 22, 0);
 	lv_obj_set_style_pad_row(card, 10, 0);
@@ -1034,7 +1027,6 @@ arcade_shell_t *arcade_shell_create(gui_config_t *cfg, const arcade_game_ops_t *
 	lv_obj_set_style_text_align(s->hud_score_label, LV_TEXT_ALIGN_CENTER, 0);
 	lv_obj_set_width(s->hud_score_label, ops->title_in_hud ? 240 : LV_SIZE_CONTENT);
 	if (!ops->title_in_hud) {
-		lv_obj_set_style_bg_color(s->hud_score_label, lv_color_hex(0x162234), 0);
 		lv_obj_set_style_bg_opa(s->hud_score_label, 205, 0);
 		lv_obj_set_style_pad_hor(s->hud_score_label, 14, 0);
 		lv_obj_set_style_pad_ver(s->hud_score_label, 4, 0);
@@ -1108,7 +1100,7 @@ arcade_shell_t *arcade_shell_create(gui_config_t *cfg, const arcade_game_ops_t *
 
 	s->title_icon = lv_image_create(s->title_badge);
 	if (ops->icon) {
-		lv_image_set_src(s->title_icon, ops->icon);
+		theme_bind_artwork(s->title_icon, ops->icon);
 	}
 	lv_obj_center(s->title_icon);
 

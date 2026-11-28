@@ -50,26 +50,6 @@ typedef struct {
 typedef bool (*dual_loader_t)(const char *path, int w, int h, cover_image_t *first_out, int second_w,
 							  int second_h, cover_image_t *second_out);
 
-// The "what is it" job: the same newest-wins discipline as the others, with
-// one number for an answer instead of two pictures.
-//
-// It has a thread of its own (id_worker). The player keeps the last track's
-// cover up until this answer comes, so that a record's next track does not
-// blink to the placeholder and back; behind a decode already running on the
-// other thread -- the next track's cover being made ahead, a list thumbnail --
-// the answer took as long as that decode, and the last track's cover stayed
-// over the new track's title for all of it.
-typedef struct {
-	char path[512];
-	uint32_t generation;
-	bool pending;
-	bool running;
-	bool done;
-	uint64_t id;
-} id_job_t;
-
-static id_job_t player_id_job;
-
 // The next track's cover, made only to be kept in the cache. No generation and
 // no result: a newer request just replaces the path while it waits.
 static struct {
@@ -83,10 +63,6 @@ static dual_job_t saver_job;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wakeup = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t id_wakeup = PTHREAD_COND_INITIALIZER;
-// Only when id_worker could not be started: the worker answers the questions
-// itself, first of all its jobs.
-static bool id_on_worker;
 static bool started;
 
 // Picks up the next slot waiting to be decoded. Called with the lock held.
@@ -151,31 +127,6 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 	pthread_mutex_unlock(&lock);
 }
 
-// Answers the question waiting in player_id_job. Called without the lock.
-static void answer_id(void) {
-	pthread_mutex_lock(&lock);
-	if (!player_id_job.pending || player_id_job.running) {
-		pthread_mutex_unlock(&lock);
-		return;
-	}
-	char path[sizeof(player_id_job.path)];
-	memcpy(path, player_id_job.path, sizeof(path));
-	uint32_t generation = player_id_job.generation;
-	player_id_job.pending = false;
-	player_id_job.running = true;
-	pthread_mutex_unlock(&lock);
-
-	uint64_t id = cover_source_id(path);
-
-	pthread_mutex_lock(&lock);
-	player_id_job.running = false;
-	if (player_id_job.generation == generation) {
-		player_id_job.id = id;
-		player_id_job.done = true;
-	}
-	pthread_mutex_unlock(&lock);
-}
-
 static void *worker(void *arg) {
 	(void)arg;
 
@@ -201,18 +152,9 @@ static void *worker(void *arg) {
 
 		pthread_mutex_lock(&lock);
 
-		while (next_pending() < 0 && !(id_on_worker && player_id_job.pending && !player_id_job.running) &&
-			   !(player_job.pending && !player_job.running) && !(saver_job.pending && !saver_job.running) &&
+		while (next_pending() < 0 && !(player_job.pending && !player_job.running) && !(saver_job.pending && !saver_job.running) &&
 			   !prefetch_job.pending) {
 			pthread_cond_wait(&wakeup, &lock);
-		}
-
-		// First of all, when it is the worker's: the question that can spare
-		// every other piece of work on this list.
-		if (id_on_worker && player_id_job.pending && !player_id_job.running) {
-			pthread_mutex_unlock(&lock);
-			answer_id();
-			continue;
 		}
 
 		// The player's artwork is the picture the user is actually looking
@@ -293,29 +235,6 @@ static void *worker(void *arg) {
 	return NULL;
 }
 
-// Answers the player's "what is it" questions, and nothing else, so none waits
-// behind a decode. It reads a picture and hashes it -- or finds the answer in
-// the cache's table -- which is a fraction of what decoding one costs; what it
-// shares with the decodes (the cache, the mapped pictures) is already locked
-// for the sonixlink threads that read the same files.
-static void *id_worker(void *arg) {
-	(void)arg;
-	thread_be_low_priority("coverid");
-
-	for (;;) {
-		thread_set_background_level(power_screen_is_on()); // as in worker()
-
-		pthread_mutex_lock(&lock);
-		while (!(player_id_job.pending && !player_id_job.running)) {
-			pthread_cond_wait(&id_wakeup, &lock);
-		}
-		pthread_mutex_unlock(&lock);
-		answer_id();
-	}
-
-	return NULL;
-}
-
 void coverloader_start(void) {
 	pthread_mutex_lock(&lock);
 
@@ -334,16 +253,6 @@ void coverloader_start(void) {
 	}
 	pthread_detach(thread);
 
-	if (pthread_create(&thread, NULL, id_worker, NULL) != 0) {
-		// The questions then go to the worker after all (see worker()).
-		fprintf(stderr, "coverloader: could not start the id thread; the worker answers instead\n");
-		pthread_mutex_lock(&lock);
-		id_on_worker = true;
-		pthread_cond_signal(&wakeup); // a question may be waiting already
-		pthread_mutex_unlock(&lock);
-		return;
-	}
-	pthread_detach(thread);
 }
 
 // Drops whatever the slot is holding. Called with the lock held.
@@ -558,36 +467,6 @@ void coverloader_request_player(const char *path, int cover_w, int cover_h, int 
 
 bool coverloader_take_player(cover_image_t *cover, cover_image_t *backdrop, bool *finished) {
 	return dual_take(&player_job, cover, backdrop, finished);
-}
-
-void coverloader_request_player_id(const char *path) {
-	pthread_mutex_lock(&lock);
-	player_id_job.generation++;
-	player_id_job.done = false;
-	player_id_job.id = 0;
-	snprintf(player_id_job.path, sizeof(player_id_job.path), "%s", path ? path : "");
-	player_id_job.pending = true;
-	pthread_cond_signal(id_on_worker ? &wakeup : &id_wakeup);
-	pthread_mutex_unlock(&lock);
-}
-
-bool coverloader_take_player_id(uint64_t *id, bool *finished) {
-	if (finished) {
-		*finished = false;
-	}
-	pthread_mutex_lock(&lock);
-	bool done = player_id_job.done;
-	if (done) {
-		if (id) {
-			*id = player_id_job.id;
-		}
-		player_id_job.done = false;
-		if (finished) {
-			*finished = true;
-		}
-	}
-	pthread_mutex_unlock(&lock);
-	return done;
 }
 
 void coverloader_prefetch_player(const char *path, int cover_w, int cover_h) {

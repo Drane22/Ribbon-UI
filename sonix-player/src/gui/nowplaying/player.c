@@ -1,4 +1,5 @@
 #include "player.h"
+#include "lvgl/src/misc/cache/instance/lv_image_cache.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -162,12 +163,15 @@ static lv_obj_t *more_btn_icon;
 // Center stage: Carousel (Mode 0) + Integrated Lyrics (Mode A)
 static lv_obj_t *stage_container;
 static lv_obj_t *carousel_stage;
+static lv_obj_t *ambient_field;
+static ambient_wash_t wash_from, wash_target, wash_base, wash_drawn;
 
 typedef struct {
 	lv_obj_t *frame;
 	lv_obj_t *placeholder;
 	lv_obj_t *img;
 	cover_image_t cover;
+	ambient_wash_t wash;
 	bool has_cover;
 	char path[512];
 } carousel_slot_t;
@@ -179,6 +183,7 @@ static bool prev_cover_pending;
 static bool next_cover_pending;
 static int32_t carousel_offset_px; // horizontal translation from resting positions
 static int carousel_anim_tag;
+static bool carousel_arriving;
 
 // Source badges on hero frame
 static lv_obj_t *live_badge;
@@ -344,20 +349,13 @@ static bool audiobook_mode_valid;
 
 // Artwork loader tracking
 static bool cover_request_outstanding;
-static uint64_t cover_shown_id;
-static uint64_t cover_incoming_id;
-static enum {
-	COVER_ID_IDLE,
-	COVER_ID_NEW_TRACK,
-	COVER_ID_MEASURE,
-} cover_id_state;
 static char cover_shown_path[512];
 static void (*cover_release_cb)(void);
 
 extern const uint8_t player_sleeve_pixels[];
 static const lv_image_dsc_t player_sleeve = {
-	.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = 480, .h = 480, .stride = 960},
-	.data_size = 480 * 480 * 2,
+	.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = 320, .h = 320, .stride = 640},
+	.data_size = 320 * 320 * 2,
 	.data = player_sleeve_pixels,
 };
 
@@ -800,9 +798,54 @@ static void slot_clear_cover(carousel_slot_t *s) {
 		lv_obj_set_hidden(s->placeholder, false);
 	}
 	if (s->has_cover) {
+		lv_image_cache_drop(&s->cover.dsc);
 		cover_free(&s->cover);
 		s->has_cover = false;
 	}
+}
+
+static void draw_carousel_wash(int32_t offset) {
+	if (!ambient_field || !adaptive_accent) return;
+	ambient_wash_t next = wash_base;
+	if (offset && motion_enabled()) {
+		// The entering edge changes first. The opposite edge follows more
+		// slowly, so even a short peek reveals where the new colour came from.
+		const carousel_slot_t *neighbour = &cslots[offset < 0 ? 2 : 0];
+		if (neighbour->has_cover) {
+			int mix = LV_MIN(255, abs(offset) * 255 / (screen_w / 3));
+			next.left = lv_color_mix(neighbour->wash.left, next.left, offset > 0 ? mix : mix / 3);
+			next.right = lv_color_mix(neighbour->wash.right, next.right, offset < 0 ? mix : mix / 3);
+		}
+	}
+	if (!lv_color_eq(next.left, wash_drawn.left)) lv_obj_set_style_bg_color(ambient_field, next.left, 0);
+	if (!lv_color_eq(next.right, wash_drawn.right)) lv_obj_set_style_bg_grad_color(ambient_field, next.right, 0);
+	wash_drawn = next;
+}
+
+static void wash_anim_cb(void *unused, int32_t mix) {
+	(void)unused;
+	wash_base.left = lv_color_mix(wash_target.left, wash_from.left, mix);
+	wash_base.right = lv_color_mix(wash_target.right, wash_from.right, mix);
+	draw_carousel_wash(carousel_arriving ? 0 : carousel_offset_px);
+}
+
+static void set_album_wash(ambient_wash_t target) {
+	if (lv_color_eq(target.left, wash_target.left) && lv_color_eq(target.right, wash_target.right)) return;
+	lv_anim_delete(ambient_field, wash_anim_cb);
+	wash_from = wash_drawn;
+	wash_target = target;
+	if (!adaptive_accent || !motion_enabled()) {
+		wash_anim_cb(NULL, 255);
+		return;
+	}
+	lv_anim_t a;
+	lv_anim_init(&a);
+	lv_anim_set_var(&a, ambient_field);
+	lv_anim_set_exec_cb(&a, wash_anim_cb);
+	lv_anim_set_values(&a, 0, 255);
+	lv_anim_set_duration(&a, PALETTE_TRANSITION_MS);
+	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+	lv_anim_start(&a);
 }
 
 static void slot_apply_geometry(carousel_slot_t *s, int max_box) {
@@ -810,6 +853,8 @@ static void slot_apply_geometry(carousel_slot_t *s, int max_box) {
 		return;
 	}
 	if (s->has_cover && s->cover.pixels) {
+		s->wash = ambient_cover_wash(&s->cover.dsc);
+		if (s == &cslots[1]) set_album_wash(s->wash);
 		int iw = (int)s->cover.dsc.header.w;
 		int ih = (int)s->cover.dsc.header.h;
 		// Maintain original aspect ratio without stretching or boxing; for tiny
@@ -868,6 +913,11 @@ static void carousel_layout_slots(void) {
 	}
 	lv_opa_t hero_opa = (lv_opa_t)(255 - (abs_dx * 85) / stride);
 	lv_obj_set_style_opa(cslots[1].frame, hero_opa, 0);
+
+	// After commit the incoming artwork settles on its own. Applying its
+	// offset to the new neighbours would sweep the previous song back in.
+	if (carousel_arriving) dx = 0;
+	draw_carousel_wash(dx);
 
 	// Previous slot (0)
 	if (carousel_has_prev && lyrics_state == LYRICS_VIEW_NONE) {
@@ -966,6 +1016,7 @@ static void carousel_update_drag_caption(int32_t dx) {
 static void carousel_offset_exec_cb(void *var, int32_t v) {
 	(void)var;
 	carousel_offset_px = v;
+	if (v == 0) carousel_arriving = false;
 	carousel_layout_slots();
 	if (v == 0 && drag_caption_pill) {
 		lv_obj_set_hidden(drag_caption_pill, true);
@@ -993,6 +1044,8 @@ static void carousel_animate_to_rest(void) {
 }
 
 static void carousel_animate_from(int32_t start_offset) {
+	lv_anim_delete(&carousel_anim_tag, carousel_offset_exec_cb);
+	carousel_arriving = motion_enabled() && lyrics_state == LYRICS_VIEW_NONE && start_offset != 0;
 	if (!motion_enabled() || lyrics_state != LYRICS_VIEW_NONE) {
 		carousel_offset_px = 0;
 		carousel_layout_slots();
@@ -1003,7 +1056,7 @@ static void carousel_animate_from(int32_t start_offset) {
 	carousel_animate_to_rest();
 }
 
-static void carousel_sync_adjacent_Slot(int slot_idx, int coverloader_slot, bool *pending_flag, int dir,
+static void carousel_sync_adjacent_slot(int slot_idx, int coverloader_slot, bool *pending_flag, int dir,
 										bool *has_dir_out) {
 	carousel_slot_t *s = &cslots[slot_idx];
 	char want_path[512] = "";
@@ -1020,7 +1073,7 @@ static void carousel_sync_adjacent_Slot(int slot_idx, int coverloader_slot, bool
 		return;
 	}
 
-	if (strcmp(s->path, want_path) == 0 && (s->has_cover || *pending_flag)) {
+	if (strcmp(s->path, want_path) == 0) {
 		return;
 	}
 
@@ -1029,7 +1082,7 @@ static void carousel_sync_adjacent_Slot(int slot_idx, int coverloader_slot, bool
 
 	// Fast synchronous reuse if identical to hero cover already settled in RAM.
 	if (cslots[1].has_cover && cslots[1].cover.pixels && !cover_request_outstanding &&
-		cover_id_state == COVER_ID_IDLE && strcmp(cover_shown_path, want_path) == 0) {
+		strcmp(cover_shown_path, want_path) == 0) {
 		cover_image_t scaled;
 		if (cover_scaled_copy(&cslots[1].cover, peek_box, &scaled)) {
 			s->cover = scaled;
@@ -1049,8 +1102,8 @@ static void carousel_sync_adjacent_Slot(int slot_idx, int coverloader_slot, bool
 }
 
 static void carousel_sync_adjacent_requests(void) {
-	carousel_sync_adjacent_Slot(0, COVERLOADER_CAROUSEL_PREV, &prev_cover_pending, -1, &carousel_has_prev);
-	carousel_sync_adjacent_Slot(2, COVERLOADER_CAROUSEL_NEXT, &next_cover_pending, 1, &carousel_has_next);
+	carousel_sync_adjacent_slot(0, COVERLOADER_CAROUSEL_PREV, &prev_cover_pending, -1, &carousel_has_prev);
+	carousel_sync_adjacent_slot(2, COVERLOADER_CAROUSEL_NEXT, &next_cover_pending, 1, &carousel_has_next);
 	carousel_layout_slots();
 }
 
@@ -1148,6 +1201,7 @@ static void carousel_drag_cb(lv_event_t *e) {
 				return;
 			}
 			engaged = true;
+			carousel_arriving = false;
 			lv_anim_delete(&carousel_anim_tag, carousel_offset_exec_cb);
 		}
 
@@ -1176,6 +1230,11 @@ static void carousel_drag_cb(lv_event_t *e) {
 		engaged = false;
 		if (drag_caption_pill) {
 			lv_obj_set_hidden(drag_caption_pill, true);
+		}
+
+		if (code == LV_EVENT_PRESS_LOST) {
+			carousel_animate_to_rest();
+			return;
 		}
 
 		if (lv_tick_elaps(last_tick) > 80) {
@@ -1235,26 +1294,20 @@ void player_cover_box(int *w, int *h) {
 	if (h) *h = hero_box;
 }
 
-const lv_image_dsc_t *player_cover_image(void) {
+const lv_image_dsc_t *player_cover_image(const char *path) {
+	if (!path || !*path || strcmp(path, cover_shown_path)) return NULL;
 	return (cslots[1].has_cover && cslots[1].cover.pixels) ? &cslots[1].cover.dsc : NULL;
-}
-
-// Ambient Edition avoids keeping a 750 KiB full-screen runtime blur buffer in
-// memory; screensaver.c falls back cleanly to its built-in dark strip.
-const lv_image_dsc_t *player_backdrop_image(void) {
-	return NULL;
 }
 
 bool player_cover_copy(int size, cover_image_t *out, uint64_t *id) {
 	if (id) *id = 0;
-	if (!cslots[1].has_cover || !cslots[1].cover.pixels || cover_request_outstanding ||
-		cover_id_state != COVER_ID_IDLE) {
+	if (!cslots[1].has_cover || !cslots[1].cover.pixels || cover_request_outstanding) {
 		return false;
 	}
 	if (!cover_scaled_copy(&cslots[1].cover, size, out)) {
 		return false;
 	}
-	if (id) *id = cover_shown_id;
+	if (id) *id = cslots[1].cover.source_id;
 	return true;
 }
 
@@ -1290,9 +1343,9 @@ static void reload_hero_cover(const char *filepath) {
 		carousel_layout_slots();
 
 		current_has_cover = false;
+		set_album_wash(ambient_cover_wash(NULL));
 		current_raw_tone = 0;
 		current_mean_luma = -1;
-		cover_shown_id = 0;
 		cover_request_outstanding = false;
 
 		update_fs_thumb();
@@ -1312,48 +1365,39 @@ static void refresh_cover(const char *filepath) {
 	if (!cslots[1].frame) {
 		return;
 	}
-	snprintf(cover_shown_path, sizeof(cover_shown_path), "%s", filepath ? filepath : "");
+	const char *path = filepath ? filepath : "";
+	if (path[0] && !strcmp(cover_shown_path, path) &&
+		(cover_request_outstanding || cslots[1].has_cover)) return;
 
-	if (cover_shown_id != 0 && cslots[1].has_cover && cslots[1].cover.pixels && filepath && filepath[0]) {
-		cover_id_state = COVER_ID_NEW_TRACK;
-		coverloader_request_player_id(filepath);
-		lv_timer_resume(progress_slider_timer);
-		cover_poll_start();
-		return;
+	snprintf(cover_shown_path, sizeof(cover_shown_path), "%s", path);
+	if (*path) {
+		carousel_slot_t *preview = NULL;
+		for (int i = 0; i <= 2; i += 2) {
+			if (cslots[i].has_cover && !strcmp(cslots[i].path, path)) {
+				preview = &cslots[i];
+				break;
+			}
+		}
+		// The worker already identified the picture while making its preview.
+		// Reuse an identical full-size sleeve without touching the SD card here.
+		if (preview && preview->cover.source_id && !cover_request_outstanding &&
+			preview->cover.source_id == cslots[1].cover.source_id) return;
+		if (cover_release_cb) cover_release_cb();
+		slot_clear_cover(&cslots[1]);
+		if (preview) {
+			cslots[1].cover = preview->cover;
+			cslots[1].has_cover = true;
+			lv_image_cache_drop(&preview->cover.dsc);
+			preview->cover = (cover_image_t){0};
+			preview->has_cover = false;
+			preview->path[0] = '\0';
+			slot_clear_cover(preview);
+			slot_apply_geometry(preview, peek_box);
+		}
+		slot_apply_geometry(&cslots[1], hero_box);
+		update_fs_thumb();
 	}
-
-	cover_id_state = COVER_ID_IDLE;
-	cover_incoming_id = 0;
-	reload_hero_cover(filepath);
-}
-
-static void apply_cover_id_result(void) {
-	if (cover_id_state == COVER_ID_IDLE) {
-		return;
-	}
-	uint64_t id = 0;
-	bool finished = false;
-	coverloader_take_player_id(&id, &finished);
-	if (!finished) {
-		return;
-	}
-
-	if (cover_id_state == COVER_ID_MEASURE) {
-		cover_id_state = COVER_ID_IDLE;
-		cover_shown_id = id;
-		carousel_sync_adjacent_requests();
-		return;
-	}
-
-	cover_id_state = COVER_ID_IDLE;
-	if (id != 0 && id == cover_shown_id) {
-		// Identical artwork across tracks of the same album: zero decode, zero blink.
-		carousel_sync_adjacent_requests();
-		return;
-	}
-
-	cover_incoming_id = id;
-	reload_hero_cover(cover_shown_path);
+	reload_hero_cover(path);
 }
 
 static void apply_cover_result(void) {
@@ -1380,13 +1424,6 @@ static void apply_cover_result(void) {
 		cslots[1].cover.dsc.data = cslots[1].cover.pixels;
 		cslots[1].has_cover = true;
 
-		cover_shown_id = cover_incoming_id;
-		if (cover_shown_id == 0 && cover_shown_path[0]) {
-			cover_id_state = COVER_ID_MEASURE;
-			coverloader_request_player_id(cover_shown_path);
-			cover_poll_start();
-		}
-
 		uint32_t tone = 0;
 		int luma = -1;
 		bool light = false;
@@ -1407,13 +1444,12 @@ static void apply_cover_result(void) {
 		current_mean_luma = luma;
 	} else {
 		cover_free(&new_cover);
-		cover_shown_id = 0;
 		current_has_cover = false;
+		set_album_wash(ambient_cover_wash(NULL));
 		current_raw_tone = 0;
 		current_mean_luma = -1;
 	}
 
-	cover_incoming_id = 0;
 	slot_apply_geometry(&cslots[1], hero_box);
 	carousel_layout_slots();
 	update_fs_thumb();
@@ -1424,10 +1460,9 @@ static void apply_cover_result(void) {
 }
 
 static void cover_poll_cb(lv_timer_t *timer) {
-	apply_cover_id_result();
 	apply_cover_result();
 	carousel_poll_adjacent();
-	if (!cover_request_outstanding && cover_id_state == COVER_ID_IDLE && !prev_cover_pending && !next_cover_pending) {
+	if (!cover_request_outstanding && !prev_cover_pending && !next_cover_pending) {
 		lv_timer_pause(timer);
 	}
 }
@@ -3451,7 +3486,6 @@ static void smooth_timer_cb(lv_timer_t *timer) {
 
 static void progress_slider_timer_cb(lv_timer_t *timer) {
 	(void)timer;
-	apply_cover_id_result();
 	apply_cover_result();
 	carousel_poll_adjacent();
 	update_progress();
@@ -3746,6 +3780,10 @@ bool player_cover_accent(void) { return adaptive_accent; }
 void player_cover_accent_set(bool on) {
 	if (on == adaptive_accent) return;
 	adaptive_accent = on;
+	if (ambient_field) {
+		lv_obj_set_hidden(ambient_field, !on);
+		draw_carousel_wash(0);
+	}
 	config_set_int("ambient", "accent_mode", on ? 1 : 0);
 	config_set_bool("screen", "cover_accent", on);
 	config_save();
@@ -4211,6 +4249,27 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_scrollable(player_screen, false);
 	lv_obj_set_hidden(player_screen, true);
 
+	// Two native gradients give the album colour room above the sleeve and
+	// taper to midnight beneath the controls. Neither surface handles input.
+	ambient_field = lv_obj_create(player_screen);
+	style_clean_box(ambient_field);
+	lv_obj_set_size(ambient_field, screen_w, screen_h);
+	lv_obj_set_style_bg_opa(ambient_field, LV_OPA_COVER, 0);
+	lv_obj_set_style_bg_grad_dir(ambient_field, LV_GRAD_DIR_HOR, 0);
+	lv_obj_set_hidden(ambient_field, !adaptive_accent);
+	wash_base = wash_target = ambient_cover_wash(NULL);
+	draw_carousel_wash(0);
+	lv_obj_t *shade = lv_obj_create(ambient_field);
+	style_clean_box(shade);
+	lv_obj_set_size(shade, lv_pct(100), lv_pct(100));
+	lv_obj_set_style_bg_color(shade, lv_color_hex(0x121427), 0);
+	lv_obj_set_style_bg_grad_color(shade, lv_color_hex(0x0C0E1C), 0);
+	lv_obj_set_style_bg_grad_dir(shade, LV_GRAD_DIR_VER, 0);
+	lv_obj_set_style_bg_main_opa(shade, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_bg_main_stop(shade, 44, 0);
+	lv_obj_set_style_bg_grad_stop(shade, 232, 0);
+	lv_obj_set_style_bg_opa(shade, LV_OPA_COVER, 0);
+
 	// -----------------------------------------------------------------------
 	// 1. Minimal Navigation Header
 	// -----------------------------------------------------------------------
@@ -4251,7 +4310,7 @@ void player_init(gui_config_t *cfg) {
 		int idx = CREATE_ORDER[k];
 		carousel_slot_t *s = &cslots[idx];
 		int box = (idx == 1) ? hero_box : peek_box;
-		int rad = (idx == 1) ? 16 : 14;
+		int rad = (idx == 1) ? THEME_RADIUS_CONTROL : 10;
 
 		s->frame = lv_obj_create(carousel_stage);
 		style_clean_box(s->frame);
