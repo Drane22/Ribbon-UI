@@ -14,8 +14,8 @@
 
       ICONS      every web/icons/*.svg, inlined as one <symbol> each,
                  id = the filename without the "-web" suffix
-      LOGO       web/img/logo-web.png, as a data: URL
-      FAVICON    web/img/favicon-web.png, as a data: URL
+      LOGO       assets/icons/ribbon-boot.svg, as a data: URL
+      FAVICON    assets/icons/ribbon-boot.svg, as a data: URL
 
   Assembled rather than linked so the page itself stays a single file: the
   player writes one file into thttpd's document root, and a page with no
@@ -45,7 +45,7 @@
 <meta name="theme-color" content="#1e1e1e">
 <meta http-equiv="cache-control" content="no-cache">
 <title>{{Trasferimento Wi-Fi}}</title>
-<link rel="icon" type="image/png" href="<!--FAVICON-->">
+<link rel="icon" type="image/svg+xml" href="<!--FAVICON-->">
 <style>
 /* ---------------------------------------------------------------------------
    The device's own typeface.
@@ -214,8 +214,8 @@ body.dragging { outline: 3px solid var(--accent); outline-offset: -3px; }
 }
 .btn:hover { background: var(--surface-pressed); }
 .btn:active { transform: translateY(1px); }
-.btn.accent { background: var(--accent); }
-.btn.accent:hover { background: var(--accent-pressed); }
+.btn.accent { background: var(--accent); color: var(--accent-ink, white); }
+.btn.accent:hover { background: var(--accent-pressed); color: var(--accent-pressed-ink, white); }
 .btn.danger { background: var(--danger); }
 .btn:disabled { opacity: .4; cursor: default; }
 .btn:disabled:hover { background: var(--surface); }
@@ -486,6 +486,8 @@ body.dragging { outline: 3px solid var(--accent); outline-offset: -3px; }
 }
 @media (max-width: 899px) {
   .colhead { display: none; }
+  .head { flex-wrap: wrap; }
+  .head .tools { max-width: 100%; flex-wrap: wrap; }
 }
 </style>
 </head>
@@ -500,7 +502,7 @@ body.dragging { outline: 3px solid var(--accent); outline-offset: -3px; }
      ways to do the same thing in the same corner is one too many. -->
 <header class="masthead">
   <b>{{Trasferimento Wi-Fi}}</b>
-  <img class="logo" src="<!--LOGO-->" alt="Sonix">
+  <img class="logo" src="<!--LOGO-->" alt="Ribbon UI">
 </header>
 
 <div class="shell">
@@ -511,13 +513,13 @@ body.dragging { outline: 3px solid var(--accent); outline-offset: -3px; }
       <div class="count" id="count"></div>
     </div>
     <div class="tools">
-      <button class="btn accent" id="pick">
+      <button class="btn accent" id="pick" aria-label="{{Carica file}}">
         <svg class="svgicon"><use href="#upload"/></svg><span class="label">{{Carica file}}</span>
       </button>
-      <button class="btn" id="pick-folder">
+      <button class="btn" id="pick-folder" aria-label="{{Carica cartella}}">
         <svg class="svgicon"><use href="#folder"/></svg><span class="label">{{Carica cartella}}</span>
       </button>
-      <button class="btn" id="mkdir">
+      <button class="btn" id="mkdir" aria-label="{{Nuova cartella}}">
         <svg class="svgicon"><use href="#folder-new"/></svg><span class="label">{{Nuova cartella}}</span>
       </button>
       <button class="btn btn-icon" id="hidden" title="{{Mostra file nascosti}}" aria-label="{{Mostra file nascosti}}">
@@ -634,6 +636,8 @@ var showHidden = false;
 // answers and the eye simply has nothing to reveal.
 var lister = "sonix-list";
 var deviceName = "";
+var listRequest = 0;
+var pickerRequest = 0;
 
 var $ = function (id) { return document.getElementById(id); };
 
@@ -808,6 +812,7 @@ function askFolder(note, start, forbidden, done) {
   };
 
   var go = function (target) {
+    var request = ++pickerRequest;
     here = normalise(target);
     drawHere();
 
@@ -816,6 +821,7 @@ function askFolder(note, start, forbidden, done) {
 
     listing(here)
       .then(function (data) {
+        if (request !== pickerRequest) { return; }
         var dirs = (data || []).filter(function (f) {
           var isDir = f.size === undefined || f.size === null;
           return isDir && f.path !== forbidden;
@@ -838,6 +844,7 @@ function askFolder(note, start, forbidden, done) {
         });
       })
       .catch(function (err) {
+        if (request !== pickerRequest) { return; }
         box.innerHTML = '<div class="none">{{Impossibile leggere questa cartella.}}</div>';
         toast(fill("{{js|Lettura di {1} non riuscita ({2})}}", here, err.message));
       });
@@ -901,12 +908,14 @@ function listing(target) {
 }
 
 function load(target) {
+  var request = ++listRequest;
   path = normalise(target);
   closeMenu();
   $("list").innerHTML = '<div class="loading">' + icon("loader", "big spin") + "</div>";
 
   listing(path)
     .then(function (data) {
+      if (request !== listRequest) { return; }
       entries = (data || []).map(function (f) {
         return {
           name: f.name,
@@ -927,6 +936,7 @@ function load(target) {
       draw();
     })
     .catch(function (err) {
+      if (request !== listRequest) { return; }
       entries = [];
       $("list").innerHTML = '<div class="empty">{{Impossibile leggere questa cartella.}}</div>';
       drawCrumbs();
@@ -1377,11 +1387,27 @@ document.addEventListener("drop", function (e) {
 
 /* --- go ----------------------------------------------------------------- */
 
+// The device writes the two fill colors into the served page. Pick the more
+// legible foreground for each, including the pressed shade on touch browsers.
+var rootStyle = getComputedStyle(document.documentElement);
+["--accent", "--accent-pressed"].forEach(function (property) {
+  var hex = rootStyle.getPropertyValue(property).trim();
+  var linear = [1, 3, 5].map(function (start) {
+    var channel = parseInt(hex.slice(start, start + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+  });
+  var luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  document.documentElement.style.setProperty(property + "-ink", luminance > 0.179 ? "black" : "white");
+});
+
 fetch("hostname", { cache: "no-store" })
   .then(function (res) { return res.ok ? res.text() : ""; })
   .then(function (name) {
     deviceName = (name || "").trim().toUpperCase();
-    if (deviceName) { draw(); } // the title and the first crumb are its name
+    if (deviceName) {
+      if (isCard(path)) { $("title").textContent = rootLabel(); }
+      drawCrumbs();
+    }
   })
   .catch(function () { /* the name is decoration; the page works without it */ });
 
