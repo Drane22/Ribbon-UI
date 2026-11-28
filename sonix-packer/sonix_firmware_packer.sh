@@ -289,6 +289,9 @@ build_from_r1_release() (
     mkdir -p "$resources/licenses"
     install -m 644 "$assets/licenses/SCOWL.txt" "$resources/licenses/"
     install -m 644 "$assets/language/"*.ini "$resources/language/"
+    install -d "$root/etc/boot-logo"
+    install -m 644 "$ASSETS_DIR/R1/etc/boot-logo/"*.jpeg "$root/etc/boot-logo/"
+    install -m 644 "$root/etc/boot-logo/dark-theme-blue.jpeg" "$root/etc/logo.jpeg"
     stamp=$(get_stamp "$PLAYER_BIN")
     sed_file 's/("build_version"[[:space:]]*:[[:space:]]*")[0-9]+/\1'"$stamp"'/' "$root/$SYSTEM_INFO"
     grep -Fq "\"$stamp\"" "$root/$SYSTEM_INFO" || die "Could not update the build stamp."
@@ -541,6 +544,8 @@ build_one() {
 	# overwrites the files that clash, carries the hidden ones, and behaves the
 	# same way on macOS and on Linux -- none of which is true of `cp -a` on both.
 	( cd "$ASSETS_DIR/$MODEL_DIR" && tar cf - . ) | ( cd "$SQUASH_DIR" && tar xf - )
+
+	install -m 644 "$SQUASH_DIR/etc/boot-logo/dark-theme-blue.jpeg" "$SQUASH_DIR/etc/logo.jpeg"
 
 	MODEL_N="$(cd "$ASSETS_DIR/$MODEL_DIR" && find . -type f | wc -l | tr -d ' ')"
 	say "    $MODEL_DIR/: $MODEL_N files"
