@@ -29,6 +29,7 @@ fi
 # Close any previous simulator window so runs never stack up.
 pkill -x sonix_player_host 2>/dev/null || true
 
+export SONIX_LANG_DIR="${SONIX_LANG_DIR:-$ROOT_DIR/sonix-packer/assets/R1/usr/resource/sonix/language}"
 export SONIX_PANEL="$PANEL"
 export SONIX_SD_ROOT="${SONIX_SD_ROOT:-$SIM_DATA/sd}"
 export SONIX_CONFIG="${SONIX_CONFIG:-$SIM_DATA/sonix.conf}"
