@@ -243,7 +243,7 @@ void dacpage_init(gui_config_t *cfg) {
 	// and an object positioned by alignment leaves the flow and is measured as
 	// taking no space, so it would overlap the row above and steal its presses.
 	big_icon = lv_image_create(container);
-	lv_image_set_src(big_icon, &icon_dac_page);
+	theme_bind_artwork(big_icon, &icon_dac_page);
 	lv_obj_set_style_margin_top(big_icon, 40, 0);
 
 	format_label = lv_label_create(container);

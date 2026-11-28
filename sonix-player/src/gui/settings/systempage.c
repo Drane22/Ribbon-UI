@@ -73,6 +73,16 @@ static void firmware_clicked_cb(lv_event_t *e) {
 // they cannot be tapped through by accident.
 // ---------------------------------------------------------------------------
 
+static void restart_confirmed(void *user) {
+	(void)user;
+	power_restart();
+}
+
+static void restart_clicked(lv_event_t *e) {
+	(void)e;
+	confirm_show("system_restart", NULL, "system_restart", restart_confirmed, NULL);
+}
+
 static void factory_second_confirmed(void *user) {
 	(void)user;
 	// Point of no return: factoryreset_run() does not return, it reboots.
@@ -277,7 +287,7 @@ static void build_sysinfo_page(gui_config_t *cfg) {
 	lv_obj_t *os_value = NULL;
 	lv_obj_t *os_row = settingsrow_add(container, "system_operating_system_version", &os_value, NULL, NULL);
 	const char *os = sysinfo_os_version();
-	lv_label_set_text(os_value, os[0] ? os : "\xE2\x80\x94"); // em dash
+	lv_label_set_text_fmt(os_value, "Ribbon UI%s%s", os[0] ? " " : "", os);
 	easteregg_attach(os_row);
 
 	// Five taps reveal the developer options.
@@ -301,6 +311,7 @@ void systempage_init(gui_config_t *cfg) {
 	settingsrow_add(container, "system_about", NULL, switch_screen_cb, sysinfo_screen);
 	// Actions, not pages: settingsrow_action leaves off the chevron.
 	settingsrow_action(container, "system_update_firmware", firmware_clicked_cb, NULL);
+	settingsrow_action(container, "system_restart", restart_clicked, NULL);
 	settingsrow_action(container, "system_factory_reset", factory_clicked_cb, NULL);
 
 	switcher_attach_back_gesture(systempage_screen);

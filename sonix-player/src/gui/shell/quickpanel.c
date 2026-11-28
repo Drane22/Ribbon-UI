@@ -1,4 +1,5 @@
 #include "quickpanel.h"
+#include "lvgl/src/misc/cache/instance/lv_image_cache.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -54,12 +55,9 @@
 #define PANEL_ANIM_MS 180
 #define PANEL_POLL_MS 700
 
-// Four round quick controls to a line. Four at 88 px plus their gaps is 394,
-// against the roughly 400 px the card leaves inside its padding, so a fifth
-// does not fit however tight the gap gets: the extra controls wrap onto a
-// second line rather than shrinking.
-#define CIRCLE_BUTTON_SIZE 88
-#define CIRCLE_BUTTON_GAP 14
+// Four named controls per line on either 480 px panel.
+#define QUICK_BUTTON_SIZE 80
+#define QUICK_BUTTON_GAP 12
 #define QP_BUTTONS_PER_LINE 4
 
 // How the sheet divides the screen up: a strip for the close hint at the
@@ -220,6 +218,9 @@ static uint32_t expand_begin_ms;
 static bool press_dragged;
 
 // The now-playing card's widgets.
+static lv_obj_t *np_sleeve;
+static cover_image_t np_cover;
+static char np_cover_path[512];
 static lv_obj_t *np_title;
 static lv_obj_t *np_artist;
 static lv_obj_t *np_transport; // the row of buttons under them
@@ -282,6 +283,17 @@ static void refresh_repeat_icon(void) {
 static void refresh_now_playing_card(void) {
 	device_state_t state;
 	device_state_get(&state);
+
+	const char *path = state.live ? state.live_cover : state.current_file;
+	if (strcmp(np_cover_path, path)) {
+		lv_image_set_src(np_sleeve, ribbon_icon_variant(&icon_atelier_record, theme_is_dark()));
+		lv_image_cache_drop(&np_cover.dsc);
+		cover_free(&np_cover);
+		snprintf(np_cover_path, sizeof(np_cover_path), "%s", path);
+	}
+	if (!np_cover.pixels && player_cover_image(path) && player_cover_copy(88, &np_cover, NULL)) {
+		lv_image_set_src(np_sleeve, &np_cover.dsc);
+	}
 
 	if (state.live) {
 		// A radio: the station on the first line, what it reports on air on the
@@ -387,13 +399,7 @@ static void refresh_now_playing_card(void) {
 		}
 	}
 
-	// Accent glyph on a disc that is white under the dark theme and the quiet
-	// dark circle under the light one, where white would vanish into the card.
-	lv_obj_set_style_image_recolor(np_play_icon, theme()->accent_ink, 0);
 	lv_obj_set_style_image_recolor_opa(np_play_icon, LV_OPA_COVER, 0);
-	if (np_play_btn) {
-		lv_obj_set_style_bg_color(np_play_btn, theme()->accent, 0);
-	}
 
 	// On a radio the star is about the station and lives in the radio database:
 	// there is no file to look up in the music library.
@@ -601,6 +607,39 @@ static void expand_handle_clicked_cb(lv_event_t *e) {
 
 // Everything the sheet has to freshen before it becomes visible, whether it is
 // being animated in or dragged in a pixel at a time.
+static lv_obj_t *button_widget(quickpanel_button_t which);
+
+static void style_controls_panel(void) {
+	const theme_palette_t *pal = theme();
+	lv_color_t satin = theme_get_accent() ? pal->accent : lv_color_hex(pal->dark ? 0xB9AEF5 : 0x54409B);
+	lv_color_t active = theme_get_accent() ? pal->accent : lv_color_hex(pal->dark ? 0x344FAD : 0x51449B);
+	lv_color_t ink = theme_get_accent() ? pal->accent_ink : lv_color_white();
+	lv_obj_t *cards[] = {controls_card, np_card};
+	for (size_t i = 0; i < LV_ARRAYLEN(cards); i++) {
+		lv_obj_set_style_bg_color(cards[i], lv_color_mix(satin, pal->surface, pal->dark ? 27 : 18), 0);
+		lv_obj_set_style_bg_grad_color(cards[i], pal->screen_bg, 0);
+		lv_obj_set_style_bg_grad_dir(cards[i], LV_GRAD_DIR_VER, 0);
+	}
+	for (int i = 0; i < QP_BTN_COUNT; i++) {
+		lv_obj_t *btn = button_widget(i);
+		if (!btn) continue;
+		lv_obj_set_style_bg_color(btn, lv_color_mix(satin, pal->elevated, 47), 0);
+		lv_obj_set_style_bg_grad_color(btn, pal->surface, 0);
+		lv_obj_set_style_bg_color(btn, lv_color_mix(lv_color_white(), active, 32), LV_STATE_CHECKED);
+		lv_obj_set_style_bg_grad_color(btn, active, LV_STATE_CHECKED);
+		lv_obj_set_style_border_color(btn, lv_color_mix(satin, pal->border, 76), 0);
+		lv_obj_set_style_border_color(btn, lv_color_mix(ink, active, 92), LV_STATE_CHECKED);
+		lv_obj_set_style_image_recolor(lv_obj_get_child(btn, 0), ink, LV_STATE_CHECKED);
+		lv_obj_set_style_text_color(lv_obj_get_child(btn, 1), ink, LV_STATE_CHECKED);
+	}
+	lv_obj_set_style_bg_color(brightness_slider, satin, LV_PART_INDICATOR);
+	lv_obj_set_style_bg_color(np_play_btn, lv_color_mix(lv_color_white(), satin, 24), 0);
+	lv_obj_set_style_bg_grad_color(np_play_btn, satin, 0);
+	lv_obj_set_style_bg_grad_dir(np_play_btn, LV_GRAD_DIR_VER, 0);
+	lv_obj_set_style_image_recolor(np_play_icon, theme_get_accent() ? pal->accent_ink :
+								 lv_color_hex(pal->dark ? 0x24223B : 0xFFFFFF), 0);
+}
+
 static void panel_prepare(void) {
 	long max = power_get_max_brightness();
 	if (max <= 0) {
@@ -612,7 +651,7 @@ static void panel_prepare(void) {
 		value = max;
 	}
 	lv_slider_set_value(brightness_slider, (int32_t)value, LV_ANIM_OFF);
-	lv_obj_set_style_bg_color(brightness_slider, theme()->accent, LV_PART_INDICATOR);
+	style_controls_panel();
 	// The sheet is built once at startup, so the knob outline has to be reapplied
 	// for whichever theme is live now; otherwise it keeps the ring (or lack of
 	// one) it was created with.
@@ -1215,7 +1254,7 @@ static void order_apply(void) {
 	// the second block, the same pitch as the lines above.
 	int extra = at > QP_SLOT_VISIBLE ? at - QP_SLOT_VISIBLE : 0;
 	int lines = (extra + QP_BUTTONS_PER_LINE - 1) / QP_BUTTONS_PER_LINE;
-	expand_full = lines * (CIRCLE_BUTTON_SIZE + CIRCLE_BUTTON_GAP);
+	expand_full = lines * (QUICK_BUTTON_SIZE + QUICK_BUTTON_GAP);
 
 	// With a handle to show the card takes HANDLE_ROOM from the now-playing
 	// card, which has height to spare under its transport; without one both
@@ -1408,50 +1447,48 @@ static void circle_guard_cb(lv_event_t *e) {
 	}
 }
 
-// One round quick control: a circle in the pressed-surface colour with the
-// glyph centred on it. Callers attach their own handlers. Presses bubble on to
-// the sheet, so a drag that starts on a circle moves the sheet or the card like
-// a drag anywhere else.
-static lv_obj_t *make_circle_button(lv_obj_t *parent, const lv_image_dsc_t *glyph) {
+static lv_obj_t *make_quick_button(lv_obj_t *parent, quickpanel_button_t action) {
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_event_bubble(btn, true);
 	lv_obj_add_event_cb(btn, circle_guard_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(btn, circle_guard_cb, LV_EVENT_LONG_PRESSED, NULL);
-	lv_obj_set_size(btn, CIRCLE_BUTTON_SIZE, CIRCLE_BUTTON_SIZE);
-	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-	lv_obj_add_style(btn, &theme_style_switch, 0); // neutral circle that follows the theme
+	lv_obj_set_size(btn, QUICK_BUTTON_SIZE + 10, QUICK_BUTTON_SIZE);
+	lv_obj_set_style_pad_all(btn, 2, 0);
+	lv_obj_set_style_radius(btn, THEME_RADIUS_CONTROL, 0);
+	lv_obj_add_style(btn, &theme_style_switch, 0);
+	lv_obj_add_style(btn, &theme_style_switch_checked, LV_STATE_CHECKED);
 	lv_obj_set_style_shadow_width(btn, 0, 0);
-	lv_obj_set_style_border_width(btn, 0, 0);
+	lv_obj_set_style_bg_grad_dir(btn, LV_GRAD_DIR_VER, 0);
+	lv_obj_set_style_border_width(btn, 1, 0);
+	lv_obj_set_style_bg_main_stop(btn, 20, 0);
+	lv_obj_set_style_bg_grad_stop(btn, 225, 0);
 
 	lv_obj_t *icon = lv_image_create(btn);
-	lv_image_set_src(icon, glyph);
+	lv_image_set_src(icon, quickpanel_button_icon(action));
 	lv_obj_add_style(icon, &theme_style_icon, 0);
-	lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
-	lv_obj_center(icon);
+	lv_obj_add_style(icon, &theme_style_accent_ink, LV_STATE_CHECKED);
+	lv_obj_set_size(icon, 32, 32);
+	lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
+	lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 6);
 
+	lv_obj_t *label = lv_label_create(btn);
+	lv_label_set_text(label, tr(quickpanel_button_tag(action)));
+	lv_obj_add_style(label, &theme_style_text, 0);
+	lv_obj_add_style(label, &theme_style_accent_ink, LV_STATE_CHECKED);
+	lv_obj_set_style_text_font(label, &font_ui_14, 0);
+	lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+	lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(label, lv_pct(100));
+	lv_obj_set_style_max_height(label, 34, 0);
+	lv_obj_align(label, LV_ALIGN_CENTER, 0, 18);
 	return btn;
 }
 
-// Paints a quick button for its state: accent fill with a white glyph while on,
-// the neutral circle while off.
-static void circle_button_set_on(lv_obj_t *btn, bool on) {
-	if (!btn) {
-		return;
-	}
-	lv_obj_t *icon = lv_obj_get_child(btn, 0);
-
-	if (on) {
-		lv_obj_set_style_bg_color(btn, theme()->accent, 0);
-		lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-		if (icon) {
-			lv_obj_set_style_image_recolor(icon, theme()->accent_ink, 0);
-		}
-	} else {
-		lv_obj_remove_local_style_prop(btn, LV_STYLE_BG_COLOR, 0);
-		lv_obj_remove_local_style_prop(btn, LV_STYLE_BG_OPA, 0);
-		if (icon) {
-			lv_obj_remove_local_style_prop(icon, LV_STYLE_IMAGE_RECOLOR, 0);
-		}
+static void quick_button_set_on(lv_obj_t *btn, bool on) {
+	if (btn) {
+		lv_obj_set_state(btn, LV_STATE_CHECKED, on);
+		lv_obj_set_state(lv_obj_get_child(btn, 0), LV_STATE_CHECKED, on);
+		lv_obj_set_state(lv_obj_get_child(btn, 1), LV_STATE_CHECKED, on);
 	}
 }
 
@@ -1462,19 +1499,19 @@ static bool sleep_timer_armed(sleeptimer_kind_t kind);
 // Repaints every round control from the state it switches, so the panel shows
 // the truth even when the setting was changed somewhere else.
 static void refresh_audio_buttons(void) {
-	circle_button_set_on(eq_btn, eq_get_enabled());
-	circle_button_set_on(mseb_btn, mseb_get_enabled());
-	circle_button_set_on(wifi_btn, wifi_get_enabled());
-	circle_button_set_on(bt_btn, bluetooth_get_enabled());
-	circle_button_set_on(fade_btn, musicsettings_fade_enabled());
-	circle_button_set_on(airplay_btn, airplay_get_enabled());
-	circle_button_set_on(sonixlink_btn, sonixlink_get_enabled());
-	circle_button_set_on(dlna_btn, dlna_get_enabled());
-	circle_button_set_on(peq_btn, peq_get_enabled());
-	circle_button_set_on(sleep_music_btn, sleep_timer_armed(SLEEPTIMER_MUSIC));
-	circle_button_set_on(sleep_audiobook_btn, sleep_timer_armed(SLEEPTIMER_AUDIOBOOK));
-	circle_button_set_on(sleep_podcast_btn, sleep_timer_armed(SLEEPTIMER_PODCAST));
-	circle_button_set_on(wifi_transfer_btn, wifitransfer_get_enabled());
+	quick_button_set_on(eq_btn, eq_get_enabled());
+	quick_button_set_on(mseb_btn, mseb_get_enabled());
+	quick_button_set_on(wifi_btn, wifi_get_enabled());
+	quick_button_set_on(bt_btn, bluetooth_get_enabled());
+	quick_button_set_on(fade_btn, musicsettings_fade_enabled());
+	quick_button_set_on(airplay_btn, airplay_get_enabled());
+	quick_button_set_on(sonixlink_btn, sonixlink_get_enabled());
+	quick_button_set_on(dlna_btn, dlna_get_enabled());
+	quick_button_set_on(peq_btn, peq_get_enabled());
+	quick_button_set_on(sleep_music_btn, sleep_timer_armed(SLEEPTIMER_MUSIC));
+	quick_button_set_on(sleep_audiobook_btn, sleep_timer_armed(SLEEPTIMER_AUDIOBOOK));
+	quick_button_set_on(sleep_podcast_btn, sleep_timer_armed(SLEEPTIMER_PODCAST));
+	quick_button_set_on(wifi_transfer_btn, wifitransfer_get_enabled());
 
 	// Bit-perfect holds the effects off (musicsettings.c): their buttons are
 	// greyed out and take no touch, the press that opens their page included.
@@ -1494,8 +1531,8 @@ static void refresh_audio_buttons(void) {
 			lv_image_set_src(icon, high ? &icon_high_gain : &icon_low_gain);
 		}
 	}
-	circle_button_set_on(gain_btn, high);
-	circle_button_set_on(lineout_btn, lineout_is_active());
+	quick_button_set_on(gain_btn, high);
+	quick_button_set_on(lineout_btn, lineout_is_active());
 
 	// The drawing changes with the state as well as the fill: the two halves
 	// closed up while on, apart while off.
@@ -1506,7 +1543,7 @@ static void refresh_audio_buttons(void) {
 			lv_image_set_src(icon, gapless ? &icon_gapless_on_quick : &icon_gapless_off_quick);
 		}
 	}
-	circle_button_set_on(gapless_btn, gapless);
+	quick_button_set_on(gapless_btn, gapless);
 }
 
 // After a button has switched something: the circles repaint, and the page
@@ -1964,8 +2001,8 @@ static lv_obj_t *make_card(lv_obj_t *parent, int width, int height, int top_y) {
 	lv_obj_set_size(card, width, height);
 	lv_obj_align(card, LV_ALIGN_TOP_MID, 0, top_y);
 	lv_obj_add_style(card, &theme_style_card, 0);
-	lv_obj_set_style_radius(card, 20, 0);
-	lv_obj_set_style_border_width(card, 0, 0);
+	lv_obj_set_style_radius(card, THEME_RADIUS_CARD, 0);
+	lv_obj_add_style(card, &theme_style_border, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
 	lv_obj_set_style_pad_all(card, CARD_PADDING, 0);
 	lv_obj_set_scrollable(card, false);
@@ -2045,20 +2082,20 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_bg_opa(row, 0, 0);
 	lv_obj_set_style_border_width(row, 0, 0);
 	lv_obj_set_style_pad_all(row, 0, 0);
-	lv_obj_set_style_pad_gap(row, CIRCLE_BUTTON_GAP, 0);
+	lv_obj_set_style_pad_gap(row, QUICK_BUTTON_GAP, 0);
 	lv_obj_set_scrollable(row, false);
 	lv_obj_set_event_bubble(row, true);
-	lv_obj_set_style_pad_row(row, CIRCLE_BUTTON_GAP, 0);
+	lv_obj_set_style_pad_row(row, QUICK_BUTTON_GAP, 0);
 	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
 	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
 	// The radios: a tap switches them, a hold opens their page, the same contract
 	// MSEB and the equalizer use.
-	wifi_btn = make_circle_button(row, &icon_wifi);
+	wifi_btn = make_quick_button(row, QP_BTN_WIFI);
 	lv_obj_add_event_cb(wifi_btn, wifi_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(wifi_btn, open_page_cb, LV_EVENT_LONG_PRESSED, wifisettings_screen);
 
-	bt_btn = make_circle_button(row, &icon_bluetooth);
+	bt_btn = make_quick_button(row, QP_BTN_BLUETOOTH);
 	lv_obj_add_event_cb(bt_btn, bt_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(bt_btn, open_page_cb, LV_EVENT_LONG_PRESSED, btsettings_screen);
 
@@ -2066,21 +2103,21 @@ void quickpanel_init(gui_config_t *cfg) {
 	// while doing something else, not a page to enter. Same contract as Wi-Fi and
 	// Bluetooth: tap switches it, long press opens the page, which remains where
 	// the incoming stream is shown.
-	airplay_btn = make_circle_button(row, &icon_airplay_quick);
+	airplay_btn = make_quick_button(row, QP_BTN_AIRPLAY);
 	lv_obj_add_event_cb(airplay_btn, airplay_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(airplay_btn, open_page_cb, LV_EVENT_LONG_PRESSED, airplay_screen);
 
 	// MSEB and the equalizer: tap to switch on or off, hold to open the page.
-	mseb_btn = make_circle_button(row, &icon_mseb);
+	mseb_btn = make_quick_button(row, QP_BTN_MSEB);
 	lv_obj_add_event_cb(mseb_btn, mseb_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(mseb_btn, open_page_cb, LV_EVENT_LONG_PRESSED, musicsettings_mseb_screen());
 
-	eq_btn = make_circle_button(row, &icon_equalizer);
+	eq_btn = make_quick_button(row, QP_BTN_EQ);
 	lv_obj_add_event_cb(eq_btn, eq_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(eq_btn, open_page_cb, LV_EVENT_LONG_PRESSED, musicsettings_eq_screen());
 
 	// Crossfade, same contract: tap switches it, hold opens its page.
-	fade_btn = make_circle_button(row, &icon_fade_track);
+	fade_btn = make_quick_button(row, QP_BTN_FADE);
 	lv_obj_add_event_cb(fade_btn, fade_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(fade_btn, open_page_cb, LV_EVENT_LONG_PRESSED, musicsettings_fade_screen());
 
@@ -2091,48 +2128,48 @@ void quickpanel_init(gui_config_t *cfg) {
 	// No long press here: gain is a plain switch on the music settings page
 	// rather than a section of its own, so there is no page to shortcut to, and
 	// opening the whole page from a hold surprised more than it helped.
-	gain_btn = make_circle_button(row, &icon_low_gain);
+	gain_btn = make_quick_button(row, QP_BTN_GAIN);
 	lv_obj_add_event_cb(gain_btn, gain_clicked_cb, LV_EVENT_CLICKED, NULL);
 
 	// Line out: a tap switches the jack between headphones and an amplifier. No
 	// long press either -- there is no page behind it.
-	lineout_btn = make_circle_button(row, &icon_lineout);
+	lineout_btn = make_quick_button(row, QP_BTN_LINEOUT);
 	lv_obj_add_event_cb(lineout_btn, lineout_clicked_cb, LV_EVENT_CLICKED, NULL);
 
-	sonixlink_btn = make_circle_button(row, &icon_sonixlink_quick);
+	sonixlink_btn = make_quick_button(row, QP_BTN_SONIXLINK);
 	lv_obj_add_event_cb(sonixlink_btn, sonixlink_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(sonixlink_btn, open_page_cb, LV_EVENT_LONG_PRESSED, sonixlink_screen);
 
-	peq_btn = make_circle_button(row, &icon_peq_quick);
+	peq_btn = make_quick_button(row, QP_BTN_PEQ);
 	lv_obj_add_event_cb(peq_btn, peq_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(peq_btn, open_page_cb, LV_EVENT_LONG_PRESSED, peqpage_screen());
 
-	dlna_btn = make_circle_button(row, &icon_dlna_quick);
+	dlna_btn = make_quick_button(row, QP_BTN_DLNA);
 	lv_obj_add_event_cb(dlna_btn, dlna_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(dlna_btn, open_page_cb, LV_EVENT_LONG_PRESSED, dlna_screen);
 
 	// Each of the three opens, on a long press, the page of its own kind of
 	// listening, where its length is chosen.
-	sleep_music_btn = make_circle_button(row, &icon_sleep_music_quick);
+	sleep_music_btn = make_quick_button(row, QP_BTN_SLEEP_MUSIC);
 	lv_obj_add_event_cb(sleep_music_btn, sleep_music_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(sleep_music_btn, sleep_page_cb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)SLEEPTIMER_MUSIC);
 
-	sleep_audiobook_btn = make_circle_button(row, &icon_sleep_audiobook_quick);
+	sleep_audiobook_btn = make_quick_button(row, QP_BTN_SLEEP_AUDIOBOOK);
 	lv_obj_add_event_cb(sleep_audiobook_btn, sleep_audiobook_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(sleep_audiobook_btn, sleep_page_cb, LV_EVENT_LONG_PRESSED,
 						(void *)(intptr_t)SLEEPTIMER_AUDIOBOOK);
 
-	sleep_podcast_btn = make_circle_button(row, &icon_sleep_podcast_quick);
+	sleep_podcast_btn = make_quick_button(row, QP_BTN_SLEEP_PODCAST);
 	lv_obj_add_event_cb(sleep_podcast_btn, sleep_podcast_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(sleep_podcast_btn, sleep_page_cb, LV_EVENT_LONG_PRESSED,
 						(void *)(intptr_t)SLEEPTIMER_PODCAST);
 
 	// A tap opens the page with the server starting; a hold opens it as it is.
-	wifi_transfer_btn = make_circle_button(row, &icon_wifi_transfer_quick);
+	wifi_transfer_btn = make_quick_button(row, QP_BTN_WIFI_TRANSFER);
 	lv_obj_add_event_cb(wifi_transfer_btn, wifi_transfer_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(wifi_transfer_btn, open_page_cb, LV_EVENT_LONG_PRESSED, wifitransfer_screen);
 
-	gapless_btn = make_circle_button(row, &icon_gapless_off_quick);
+	gapless_btn = make_quick_button(row, QP_BTN_GAPLESS);
 	lv_obj_add_event_cb(gapless_btn, gapless_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(gapless_btn, gapless_page_cb, LV_EVENT_LONG_PRESSED, NULL);
 
@@ -2158,11 +2195,11 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_image_recolor_opa(sun, LV_OPA_COVER, 0);
 
 	brightness_slider = lv_slider_create(bright_row);
-	lv_obj_set_height(brightness_slider, 10);
+	lv_obj_set_height(brightness_slider, 14);
 	lv_obj_set_flex_grow(brightness_slider, 1);
 	lv_slider_set_range(brightness_slider, BRIGHTNESS_FLOOR, 100);
 	lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-	lv_obj_set_style_bg_color(brightness_slider, theme()->text_secondary, LV_PART_MAIN);
+	lv_obj_add_style(brightness_slider, &theme_style_slider_track, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(brightness_slider, LV_OPA_40, LV_PART_MAIN);
 	lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(brightness_slider, theme()->accent, LV_PART_INDICATOR);
@@ -2170,9 +2207,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_bg_color(brightness_slider, lv_color_white(), LV_PART_KNOB);
 	theme_apply_slider_knob(brightness_slider);
 	lv_obj_set_style_pad_all(brightness_slider, 8, LV_PART_KNOB);
-	lv_obj_set_style_shadow_width(brightness_slider, 8, LV_PART_KNOB);
-	lv_obj_set_style_shadow_opa(brightness_slider, LV_OPA_30, LV_PART_KNOB);
-	lv_obj_set_style_shadow_color(brightness_slider, lv_color_black(), LV_PART_KNOB);
+	lv_obj_set_style_shadow_width(brightness_slider, 0, LV_PART_KNOB);
 	lv_obj_set_ext_click_area(brightness_slider, 18);
 	lv_obj_add_event_cb(brightness_slider, brightness_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
 	lv_obj_add_event_cb(brightness_slider, brightness_released_cb, LV_EVENT_RELEASED, NULL);
@@ -2183,7 +2218,7 @@ void quickpanel_init(gui_config_t *cfg) {
 	// further lines of the grid above. The window clips them, so the stretch is
 	// what uncovers them.
 	int first_lines = QP_SLOT_VISIBLE / QP_BUTTONS_PER_LINE;
-	int first_h = first_lines * CIRCLE_BUTTON_SIZE + (first_lines - 1) * CIRCLE_BUTTON_GAP;
+	int first_h = first_lines * QUICK_BUTTON_SIZE + (first_lines - 1) * QUICK_BUTTON_GAP;
 	extra_clip = lv_obj_create(controls_card);
 	lv_obj_remove_style_all(extra_clip);
 	lv_obj_set_ignore_layout(extra_clip, true);
@@ -2195,11 +2230,11 @@ void quickpanel_init(gui_config_t *cfg) {
 
 	extra_row = lv_obj_create(extra_clip);
 	lv_obj_set_size(extra_row, lv_pct(100), LV_SIZE_CONTENT);
-	lv_obj_set_pos(extra_row, 0, CIRCLE_BUTTON_GAP);
+	lv_obj_set_pos(extra_row, 0, QUICK_BUTTON_GAP);
 	lv_obj_set_style_bg_opa(extra_row, 0, 0);
 	lv_obj_set_style_border_width(extra_row, 0, 0);
 	lv_obj_set_style_pad_all(extra_row, 0, 0);
-	lv_obj_set_style_pad_gap(extra_row, CIRCLE_BUTTON_GAP, 0);
+	lv_obj_set_style_pad_gap(extra_row, QUICK_BUTTON_GAP, 0);
 	lv_obj_set_scrollable(extra_row, false);
 	lv_obj_set_event_bubble(extra_row, true);
 	lv_obj_set_flex_flow(extra_row, LV_FLEX_FLOW_ROW_WRAP);
@@ -2240,25 +2275,41 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_pad_gap(np_card, 6, 0);
 	lv_obj_add_event_cb(np_card, np_card_clicked_cb, LV_EVENT_CLICKED, NULL);
 
-	// Title and artist are centred and scroll when too long, the same treatment
-	// as the player's now-playing lines. Each is exactly one line of its own
-	// font high: a scrolling label shorter than its text scrolls it upwards
-	// instead of sideways, which is what a fixed height did to the artist as
-	// soon as the text size was Large.
-	np_title = lv_label_create(np_card);
+	lv_obj_t *record = lv_obj_create(np_card);
+	lv_obj_remove_style_all(record);
+	lv_obj_set_size(record, lv_pct(100), 96);
+	lv_obj_set_clickable(record, false);
+	lv_obj_set_scrollable(record, false);
+	lv_obj_set_flex_flow(record, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(record, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(record, 18, 0);
+	np_sleeve = lv_image_create(record);
+	lv_obj_set_size(np_sleeve, 88, 88);
+	theme_bind_artwork(np_sleeve, &icon_atelier_record);
+	lv_image_set_inner_align(np_sleeve, LV_IMAGE_ALIGN_CONTAIN);
+	lv_obj_set_clickable(np_sleeve, false);
+	lv_obj_t *credits = lv_obj_create(record);
+	lv_obj_remove_style_all(credits);
+	lv_obj_set_height(credits, LV_SIZE_CONTENT);
+	lv_obj_set_flex_grow(credits, 1);
+	lv_obj_set_flex_flow(credits, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(credits, 4, 0);
+	lv_obj_set_scrollable(credits, false);
+	lv_obj_set_clickable(credits, false);
+	np_title = lv_label_create(credits);
 	lv_obj_set_width(np_title, lv_pct(100));
 	lv_obj_set_height(np_title, lv_font_get_line_height(&font_ui_26));
 	lv_obj_add_style(np_title, &theme_style_text, 0);
 	lv_obj_set_style_text_font(np_title, &font_ui_26, 0);
-	lv_obj_set_style_text_align(np_title, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_text_align(np_title, LV_TEXT_ALIGN_LEFT, 0);
 	scrolltext_apply(np_title);
 
-	np_artist = lv_label_create(np_card);
+	np_artist = lv_label_create(credits);
 	lv_obj_set_width(np_artist, lv_pct(100));
 	lv_obj_set_height(np_artist, lv_font_get_line_height(&font_ui_22));
 	lv_obj_add_style(np_artist, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(np_artist, &font_ui_22, 0);
-	lv_obj_set_style_text_align(np_artist, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_style_text_align(np_artist, LV_TEXT_ALIGN_LEFT, 0);
 	scrolltext_apply(np_artist);
 
 	lv_obj_t *transport = lv_obj_create(np_card);

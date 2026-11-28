@@ -1226,9 +1226,9 @@ static void log_key_event(const char *node, const struct input_event *ev) {
 #define VOLUME_REPEAT_DELAY_MS 400
 #define VOLUME_REPEAT_PERIOD_MS 70
 
-// Hold the power key this long and the shutdown menu comes up instead of the
+// Hold the power key this long and the player shuts down instead of the
 // screen simply toggling.
-#define POWER_LONG_PRESS_MS 1200
+#define POWER_LONG_PRESS_MS 5000
 
 static uint32_t now_ms(void) {
 	struct timespec ts;
@@ -1709,7 +1709,8 @@ static void *input_thread_func(void *arg) {
 			timeout = (int)(next_repeat > now ? next_repeat - now : 0);
 		} else if (held == KEY_POWER && !long_press_done) {
 			uint32_t due = held_since + POWER_LONG_PRESS_MS;
-			timeout = (int)(due > now ? due - now : 0);
+			int32_t remaining = (int32_t)(due - now);
+			timeout = remaining > 0 ? remaining : 0;
 		}
 
 		// Whichever comes first: the click window can be open with no key down
@@ -1752,7 +1753,7 @@ static void *input_thread_func(void *arg) {
 			}
 
 			// While a combination is active its keys are no longer themselves:
-			// the volume does not move and the power menu does not open. The
+			// the volume does not move and shutdown stays suppressed. The
 			// check is here and not only on press because the combination can
 			// complete LATER, on the other node's thread, while this one is
 			// already repeating.
@@ -1778,9 +1779,8 @@ static void *input_thread_func(void *arg) {
 					   (int32_t)(now - (held_since + POWER_LONG_PRESS_MS)) >= 0) {
 				long_press_done = true;
 				if (!suppressed) {
-					printf("input: power held, opening the power menu\n");
-					power_notify_activity();
-					gui_notify_power_menu();
+					printf("input: power held, shutting down\n");
+					power_notify_long_press();
 				}
 			}
 			continue;
@@ -1868,7 +1868,7 @@ static void *input_thread_func(void *arg) {
 			dbl_first = !second_click && !combo && is_double_button(ev.code, info->headset);
 
 			if (combo) {
-				// No volume repeat and no countdown to the power menu for as
+				// No volume repeat and no countdown to shutdown for as
 				// long as the combination lasts.
 				held = -1;
 				continue;
@@ -1907,9 +1907,10 @@ static void *input_thread_func(void *arg) {
 		if (ev.value == 0) {
 			bool combo = !info->headset && combo_release(ev.code);
 
-			if (ev.code == KEY_POWER && !long_press_done && !combo) {
-				// Short press: the screen toggle.
-				power_notify_power_button();
+			if (ev.code == KEY_POWER && ev.code == held && !long_press_done && !combo) {
+				// A release can reach poll at the same time as the hold deadline.
+				if ((uint32_t)(now_ms() - held_since) >= POWER_LONG_PRESS_MS) power_notify_long_press();
+				else power_notify_power_button();
 			}
 
 			if (ev.code == held) {

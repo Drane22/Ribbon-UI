@@ -58,7 +58,7 @@ static game_card_visual_t game_cards[MAX_GAME_CARDS];
 static size_t game_card_count;
 static gui_config_t *hub_config;
 
-static lv_obj_t *word_status_pill;
+static lv_obj_t *word_wallpaper, *word_status_pill;
 static lv_obj_t *word_status_lbl;
 
 static void arcade_card_cb(lv_event_t *e) {
@@ -188,6 +188,7 @@ static void gameshub_loaded_cb(lv_event_t *e) {
 static void refresh_theme(void) {
 	const theme_palette_t *pal = theme();
 	bool dark = pal->dark;
+	lv_image_set_src(word_wallpaper, dark ? &ribbon_midnight : &ribbon_porcelain);
 
 	for (size_t i = 0; i < game_card_count; i++) {
 		game_card_visual_t *c = &game_cards[i];
@@ -224,7 +225,7 @@ static lv_obj_t *add_tile_card(lv_obj_t *row, int tile_w, const lv_image_dsc_t *
 	lv_obj_set_size(card, tile_w, 140);
 	lv_obj_add_style(card, &theme_style_card, 0);
 	lv_obj_add_style(card, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(card, 18, 0);
+	lv_obj_set_style_radius(card, THEME_RADIUS_CARD, 0);
 	lv_obj_set_style_border_width(card, 1, 0);
 	lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
 	lv_obj_set_style_shadow_width(card, 0, 0);
@@ -257,7 +258,7 @@ static lv_obj_t *add_tile_card(lv_obj_t *row, int tile_w, const lv_image_dsc_t *
 	lv_obj_set_event_bubble(badge, true);
 
 	lv_obj_t *icon = lv_image_create(badge);
-	lv_image_set_src(icon, glyph);
+	theme_bind_artwork(icon, glyph);
 	if (!game) {
 		lv_obj_set_size(icon, 48, 48);
 		lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_STRETCH);
@@ -372,7 +373,7 @@ static void add_word_feature(lv_obj_t *parent) {
 	lv_obj_t *card = lv_button_create(parent);
 	lv_obj_remove_style_all(card);
 	lv_obj_set_size(card, lv_pct(100), 142);
-	lv_obj_set_style_radius(card, 22, 0);
+	lv_obj_set_style_radius(card, THEME_RADIUS_CARD, 0);
 	lv_obj_set_style_clip_corner(card, true, 0);
 	lv_obj_set_style_bg_color(card, lv_color_hex(0x18284A), 0);
 	lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
@@ -381,16 +382,15 @@ static void add_word_feature(lv_obj_t *parent) {
 	lv_obj_set_event_bubble(card, true);
 	lv_obj_add_event_cb(card, word_card_cb, LV_EVENT_CLICKED, NULL);
 
-	lv_obj_t *sky = lv_image_create(card);
-	lv_image_set_src(sky, &atelier_dusk);
+	lv_obj_t *sky = word_wallpaper = lv_image_create(card);
+	lv_image_set_src(sky, &ribbon_midnight);
 	lv_obj_set_size(sky, lv_pct(100), 340);
 	lv_image_set_inner_align(sky, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_align(sky, LV_ALIGN_CENTER, 0, -45);
-	lv_obj_set_style_image_recolor(sky, lv_color_hex(0x10182B), 0);
-	lv_obj_set_style_image_recolor_opa(sky, LV_OPA_50, 0);
+
 
 	lv_obj_t *art = lv_image_create(card);
-	lv_image_set_src(art, &icon_atelier_word);
+	theme_bind_artwork(art, &icon_atelier_word);
 	lv_image_set_scale(art, 385);
 	lv_obj_align(art, LV_ALIGN_RIGHT_MID, -24, 6);
 
@@ -417,7 +417,7 @@ static void add_word_feature(lv_obj_t *parent) {
 	lv_obj_t *title = lv_label_create(card);
 	lv_label_set_text(title, tr("game_word"));
 	lv_obj_set_style_text_font(title, &font_ui_28, 0);
-	lv_obj_set_style_text_color(title, lv_color_white(), 0);
+	lv_obj_add_style(title, &theme_style_text, 0);
 	lv_obj_align(title, LV_ALIGN_LEFT_MID, 18, 6);
 
 	lv_obj_t *caption = lv_label_create(card);
@@ -426,7 +426,7 @@ static void add_word_feature(lv_obj_t *parent) {
 	lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT);
 	lv_obj_set_height(caption, lv_font_get_line_height(&font_ui_16));
 	lv_obj_set_style_text_font(caption, &font_ui_16, 0);
-	lv_obj_set_style_text_color(caption, lv_color_make(225, 232, 245), 0);
+	lv_obj_add_style(caption, &theme_style_text_dim, 0);
 	lv_obj_align(caption, LV_ALIGN_BOTTOM_LEFT, 18, -14);
 }
 

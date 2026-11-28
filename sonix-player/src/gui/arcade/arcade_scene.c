@@ -66,14 +66,3 @@ void scene_sphere(arcade_fb_t *fb, int cx, int cy, int radius, uint16_t color) {
 	}
 	arcade_fb_mark_dirty(fb, cx-radius, cy-radius, cx+radius, cy+radius);
 }
-
-
-extern const uint8_t scene_lake[], scene_tabletop[];
-const lv_image_dsc_t scene_tabletop_image = {
-	.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = 240, .h = 400, .stride = 480},
-	.data_size = 240 * 400 * 2, .data = scene_tabletop,
-};
-const lv_image_dsc_t scene_lake_image = {
-	.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = 240, .h = 400, .stride = 480},
-	.data_size = 240 * 400 * 2, .data = scene_lake,
-};

@@ -62,7 +62,7 @@
 #define SERVICE_TYPE "_sonixlink._tcp.local"
 
 #define NAME_PATH RESOURCE_DIR "/bt_name"
-#define DEFAULT_NAME "Sonix Player"
+#define DEFAULT_NAME "Ribbon UI"
 
 #define CMD_QUEUE_LEN 16
 // One more than a phone polling over Wi-Fi needs at once, plus the Bluetooth
@@ -228,7 +228,7 @@ void sonixlink_take_path(char *out, size_t out_size) {
 	pthread_mutex_unlock(&lock);
 }
 
-void sonixlink_publish_queue(int total, int position, int first, const char *const *paths, int count,
+bool sonixlink_publish_queue(int total, int position, int first, const char *const *paths, int count,
 							 unsigned revision) {
 	if (count < 0) {
 		count = 0;
@@ -237,14 +237,14 @@ void sonixlink_publish_queue(int total, int position, int first, const char *con
 		count = SONIXLINK_QUEUE_WINDOW;
 	}
 
-	size_t needed = 1;
+	size_t needed = 0;
 	for (int i = 0; i < count; i++) {
 		needed += (paths && paths[i]) ? strlen(paths[i]) + 1 : 1;
 	}
 
-	char *arena = malloc(needed);
-	if (!arena) {
-		return;
+	char *arena = needed ? malloc(needed) : NULL;
+	if (needed && !arena) {
+		return false;
 	}
 	int offsets[SONIXLINK_QUEUE_WINDOW];
 	size_t at = 0;
@@ -267,6 +267,7 @@ void sonixlink_publish_queue(int total, int position, int first, const char *con
 	queue_position = position;
 	queue_revision = revision;
 	pthread_mutex_unlock(&lock);
+	return true;
 }
 
 int sonixlink_queue_wanted(void) {
@@ -1371,7 +1372,7 @@ static void route_queue(client_t *c, const char *query) {
 	buf_str(&j, "{");
 	buf_fmt(&j, "\"count\":%d,\"position\":%d,\"revision\":%u,\"pending\":%s,", total, position, revision,
 			pending ? "true" : "false");
-	if (pending) {
+	if (pending || from >= total) {
 		count = 0;
 		first = from;
 	}

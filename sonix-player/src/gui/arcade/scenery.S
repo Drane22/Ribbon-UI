@@ -12,15 +12,9 @@ scene_crystal:
 .global scene_reef
 scene_reef:
 .incbin "assets/arcade/reef.rgb565"
-.global scene_tabletop
-scene_tabletop:
-.incbin "assets/arcade/tabletop.rgb565"
 .global scene_enamel
 scene_enamel:
 .incbin "assets/arcade/enamel.rgb565"
-.global scene_lake
-scene_lake:
-.incbin "assets/arcade/lake.rgb565"
 .global stone_limestone
 stone_limestone:
 .incbin "assets/arcade/limestone.rgb565"

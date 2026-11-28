@@ -60,7 +60,6 @@
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/library/playlistpage.h"
 #include "src/gui/settings/powersettings.h"
-#include "src/gui/shell/powermenu.h"
 #include "src/gui/shell/quickpanel.h"
 #include "src/gui/bluetooth/btreceiverpage.h"
 #include "src/gui/audio/dacpage.h"
@@ -571,14 +570,6 @@ static void volume_async_cb(void *user_data) {
 // level themselves, so across the bridge like the key above.
 void gui_notify_volume(int percent) { gui_post(volume_async_cb, (void *)(intptr_t)percent); }
 
-static void power_menu_async_cb(void *unused) {
-	(void)unused;
-	powermenu_show();
-}
-
-void gui_notify_power_menu(void) { gui_post(power_menu_async_cb, NULL); }
-
-
 static bool prepare_sleep_screen(void) {
 	bool paused = !power_screen_is_on() && arcade_shell_pause_for_screen_off();
 	return screensaver_prepare() || paused;
@@ -849,9 +840,8 @@ void gui_init(gui_config_t *cfg) {
 	// The other kind of notice: the one that stays until it is over.
 	modal_init(cfg);
 
-	// Volume HUD and the power menu, both above every page.
+	// Volume HUD above every page.
 	volume_overlay_init(cfg);
-	powermenu_init(cfg);
 
 	// On a first boot the clock panel comes straight up over everything else:
 	// with no network and an RTC that has never been written, the player has no
@@ -873,8 +863,6 @@ void gui_init(gui_config_t *cfg) {
 	// opens the clock, so only the first door is entered from here.
 	bool lang_needed = language_needed();
 	bool ts_needed = timeset_needed();
-	void gui_set_first_boot_flag(bool v);
-	gui_set_first_boot_flag(lang_needed || ts_needed);
 
 	if (lang_needed) {
 		welcome_show_first_boot();
@@ -884,9 +872,3 @@ void gui_init(gui_config_t *cfg) {
 
 	switch_screen(main_menu_screen);
 }
-
-static bool first_boot_flag;
-
-void gui_set_first_boot_flag(bool v) { first_boot_flag = v; }
-
-bool gui_first_boot_active(void) { return first_boot_flag; }

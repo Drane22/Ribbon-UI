@@ -160,13 +160,9 @@ void player_restore_index(library_index_t *ix, int start_index, const char *cons
 void player_restore_list(const char *const *list, int count, int start_index, bool custom, const char *filepath,
 						 double position);
 
-// The loaded track's artwork, already decoded and scaled by the player: the
-// cover itself, and the blurred copy the controls are drawn on. NULL when the
-// track has no artwork (or its decode has not landed yet). Borrowed, not
-// owned -- the player frees these at the next track change, so nothing may
-// keep them across one.
-const lv_image_dsc_t *player_cover_image(void);
-const lv_image_dsc_t *player_backdrop_image(void);
+// Borrowed sleeve for the current track. NULL while loading or when absent.
+// Release references before the player replaces its decoded image.
+const lv_image_dsc_t *player_cover_image(const char *path);
 
 // Registers a callback run immediately before that artwork is freed, so
 // whoever borrowed it can drop its references first. One at a time; NULL

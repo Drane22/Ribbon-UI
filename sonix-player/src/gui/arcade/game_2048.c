@@ -1,5 +1,4 @@
 #include "game_2048.h"
-#include "arcade_scene.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -43,7 +42,7 @@ typedef struct {
 
 typedef struct {
 	arcade_shell_t *shell;
-	lv_obj_t *board_box;
+	lv_obj_t *board_box, *wallpaper;
 	lv_obj_t *slots[BOARD_SIZE * BOARD_SIZE];
 	g2048_tile_widget_t pool[TILE_POOL_MAX];
 	lv_obj_t *hint_lbl, *mode_label;
@@ -86,7 +85,7 @@ static void tile_palette(int val, bool dark, lv_color_t *bg, lv_color_t *fg, con
 		*font = &font_ui_36_bold;
 	}
 
-	// The graphite well stays dark in both themes, giving every occupied tile a visible silhouette.
+	// Tile ranks keep their colours in either appearance.
 	static const uint32_t faces[] = {0xf5ead1, 0xffc348, 0x57d8cf, 0x87beee, 0xac9ceb,
 		0xf89591, 0xf2a45b, 0xe3ca69, 0xe29ac8, 0x97caf7, 0xffdc80};
 	unsigned tier = 0;
@@ -470,11 +469,12 @@ static void apply_theme_widgets(g2048_ctx_t *ctx) {
 		return;
 	}
 	const theme_palette_t *pal = theme();
-	lv_obj_set_style_bg_color(ctx->board_box, lv_color_hex(0x32373f), 0);
+	lv_image_set_src(ctx->wallpaper, pal->dark ? &ribbon_midnight : &ribbon_porcelain);
+	lv_obj_set_style_bg_color(ctx->board_box, pal->surface, 0);
 	lv_obj_set_style_border_color(ctx->board_box, pal->border, 0);
 	for (int i = 0; i < BOARD_SIZE * BOARD_SIZE; i++) {
 		if (ctx->slots[i]) {
-			lv_obj_set_style_bg_color(ctx->slots[i], lv_color_hex(pal->dark ? 0x242832 : 0x202631), 0);
+			lv_obj_set_style_bg_color(ctx->slots[i], pal->elevated, 0);
 		}
 	}
 	for (int i = 0; i < TILE_POOL_MAX; i++) {
@@ -483,7 +483,7 @@ static void apply_theme_widgets(g2048_ctx_t *ctx) {
 		}
 	}
 	if (ctx->hint_lbl) {
-		lv_obj_set_style_text_color(ctx->hint_lbl, lv_color_hex(0xf2efe7), 0);
+		lv_obj_set_style_text_color(ctx->hint_lbl, pal->text_primary, 0);
 	}
 	refresh_undo_btn(ctx);
 }
@@ -857,10 +857,9 @@ static void build_board_widgets(g2048_ctx_t *ctx) {
 	int undo_y = board_y - 54;
 
 	lv_obj_t *root = arcade_shell_content(ctx->shell);
-	lv_obj_t *backdrop = lv_image_create(root);
-	lv_image_set_src(backdrop, &scene_tabletop_image);
+	lv_obj_t *backdrop = ctx->wallpaper = lv_image_create(root);
 	lv_obj_set_size(backdrop, lv_pct(100), lv_pct(100));
-	lv_image_set_inner_align(backdrop, LV_IMAGE_ALIGN_COVER);
+	lv_image_set_inner_align(backdrop, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_clickable(backdrop, false);
 	ctx->board_box = lv_obj_create(root);
 	lv_obj_set_pos(ctx->board_box, BOARD_X, board_y);
@@ -882,7 +881,7 @@ static void build_board_widgets(g2048_ctx_t *ctx) {
 			lv_obj_set_style_bg_opa(slot, LV_OPA_COVER, 0);
 			lv_obj_set_style_radius(slot, 12, 0);
 			lv_obj_set_style_border_width(slot, 1, 0);
-			lv_obj_set_style_border_color(slot, lv_color_hex(0x424953), 0);
+			lv_obj_add_style(slot, &theme_style_border, 0);
 			lv_obj_set_scrollable(slot, false);
 			lv_obj_set_clickable(slot, false);
 			ctx->slots[r * BOARD_SIZE + c] = slot;
@@ -911,8 +910,8 @@ static void build_board_widgets(g2048_ctx_t *ctx) {
 	lv_obj_set_pos(mode_btn, BOARD_X, undo_y);
 	lv_obj_set_size(mode_btn, LV_SIZE_CONTENT, 38);
 	lv_obj_set_style_radius(mode_btn, 19, 0);
-	lv_obj_set_style_bg_color(mode_btn, lv_color_hex(0x374151), 0);
-	lv_obj_set_style_text_color(mode_btn, lv_color_white(), 0);
+	lv_obj_add_style(mode_btn, &theme_style_card, 0);
+	lv_obj_add_style(mode_btn, &theme_style_text, 0);
 	ctx->mode_label = lv_label_create(mode_btn);
 	lv_obj_set_style_text_font(ctx->mode_label, &font_ui_16, 0);
 	lv_obj_center(ctx->mode_label);

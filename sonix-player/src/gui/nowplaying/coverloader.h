@@ -95,21 +95,6 @@ void coverloader_request_player(const char *path, int cover_w, int cover_h, int 
 // even when the cover is not.
 bool coverloader_take_player(cover_image_t *cover, cover_image_t *backdrop, bool *finished);
 
-// Asks only WHAT the artwork of `path` is, without decoding any of it: the
-// answer is cover_source_id()'s number, and the player compares it with the one
-// it already has on screen. A track whose picture is the one already up costs
-// this and nothing else -- no decode, no resample, no blur,
-// and a cover that does not blink.
-//
-// Its own job, not a mode of the one above: the two are asked in sequence for
-// the same track, and a job that could be either would have the second request
-// cancel the first.
-void coverloader_request_player_id(const char *path);
-
-// Collects that answer. `finished` goes true exactly once per request; `id` is
-// 0 when the track has no artwork at all.
-bool coverloader_take_player_id(uint64_t *id, bool *finished);
-
 // Makes the player's cover of `path` at cover_w x cover_h and keeps it in the
 // cache (cover_prefetch_player()), for the track that is likely to come next.
 // Nothing comes back. The lowest priority there is: it waits for every other

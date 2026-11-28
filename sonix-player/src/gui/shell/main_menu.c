@@ -51,6 +51,8 @@ static const home_app_t dock_apps[] = {
 	{"settings", &icon_menu_settings, &settings_screen},
 };
 
+static lv_obj_t *wallpaper;
+static lv_obj_t *shortcut_row;
 static lv_obj_t *dock;
 static lv_obj_t *mini_card;
 static lv_obj_t *mini_cover_box;
@@ -131,7 +133,7 @@ static void mini_poll_cover(void) {
 static void mini_refresh_play_colors(bool has_media) {
 	const theme_palette_t *pal = theme();
 	if (mini_status_label) {
-		lv_obj_set_style_text_color(mini_status_label, mini_playing_now ? pal->accent : pal->text_secondary, 0);
+		lv_obj_set_style_text_color(mini_status_label, mini_playing_now && pal->dark ? pal->accent : pal->text_secondary, 0);
 	}
 	if (mini_play_btn && mini_play_icon) {
 		if (has_media) {
@@ -278,6 +280,10 @@ static void mini_play_click_cb(lv_event_t *e) {
 static void main_menu_refresh_theme(void) {
 	const theme_palette_t *pal = theme();
 	bool dark = pal->dark;
+	const lv_image_dsc_t *background = dark ? &ribbon_midnight : &ribbon_porcelain;
+	if (lv_image_get_src(wallpaper) != background) {
+		lv_image_set_src(wallpaper, background);
+	}
 	lv_obj_set_style_bg_color(dock, pal->surface, 0);
 	lv_obj_set_style_border_color(dock, pal->border, 0);
 	if (mini_card) {
@@ -298,6 +304,24 @@ static void main_menu_refresh_theme(void) {
 	mini_refresh_play_colors(has_media);
 }
 
+static void fit_home_text(void) {
+	lv_obj_t *rows[] = {shortcut_row, dock};
+	for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		uint32_t count = lv_obj_get_child_count(rows[i]);
+		for (uint32_t j = 0; j < count; j++) {
+			lv_obj_t *tile = lv_obj_get_child(rows[i], j);
+			lv_obj_t *label = lv_obj_get_child(tile, 1);
+			lv_point_t size;
+			lv_text_get_size(&size, lv_label_get_text(label), &font_ui_16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+			int width = lv_obj_get_style_width(tile, LV_PART_MAIN);
+			lv_obj_set_style_text_font(label, size.x <= width ? &font_ui_16 : &font_ui_14, 0);
+		}
+	}
+	lv_obj_set_height(mini_title_label, lv_font_get_line_height(&font_ui_20_bold));
+	lv_obj_set_height(mini_artist_label, lv_font_get_line_height(&font_ui_16));
+	lv_obj_set_height(mini_status_label, lv_font_get_line_height(&font_ui_14));
+}
+
 static void add_app(lv_obj_t *row, const home_app_t *app, int width, bool in_dock) {
 	lv_obj_t *tile = lv_button_create(row);
 	lv_obj_remove_style_all(tile);
@@ -311,21 +335,19 @@ static void add_app(lv_obj_t *row, const home_app_t *app, int width, bool in_doc
 	lv_obj_add_event_cb(tile, tile_click_cb, LV_EVENT_CLICKED, (void *)app->target);
 
 	lv_obj_t *image = lv_image_create(tile);
-	lv_image_set_src(image, app->image);
-	lv_obj_set_size(image, in_dock ? 56 : 76, in_dock ? 56 : 76);
+	theme_bind_artwork(image, app->image);
+	int size = in_dock ? THEME_HOME_DOCK_ICON : THEME_HOME_SHORTCUT_ICON;
+	lv_obj_set_size(image, size, size);
 	lv_image_set_inner_align(image, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_clickable(image, false);
 
 	lv_obj_t *caption = lv_label_create(tile);
 	lv_label_set_text(caption, tr(app->label_tag));
-	lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT);
+	lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
 	lv_obj_set_width(caption, width);
 	lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
 	lv_obj_add_style(caption, &theme_style_text, 0);
 	lv_obj_set_style_text_font(caption, &font_ui_16, 0);
-	if (!in_dock) {
-		lv_obj_set_style_text_color(caption, lv_color_white(), 0);
-	}
 }
 
 static lv_obj_t *app_row(lv_obj_t *parent) {
@@ -343,8 +365,7 @@ void main_menu_init(gui_config_t *cfg) {
 	lv_obj_add_style(main_menu_screen, &theme_style_screen, 0);
 	lv_obj_set_scrollable(main_menu_screen, false);
 
-	lv_obj_t *wallpaper = lv_image_create(main_menu_screen);
-	lv_image_set_src(wallpaper, &atelier_dusk);
+	wallpaper = lv_image_create(main_menu_screen);
 	lv_obj_set_size(wallpaper, cfg->screen_width, cfg->screen_height);
 	lv_image_set_inner_align(wallpaper, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_clickable(wallpaper, false);
@@ -357,21 +378,15 @@ void main_menu_init(gui_config_t *cfg) {
 	lv_obj_align(workspace, LV_ALIGN_TOP_MID, 0, top);
 	lv_obj_set_style_pad_top(workspace, 20, 0);
 	lv_obj_set_style_pad_bottom(workspace, 18, 0);
-	lv_obj_set_style_pad_row(workspace, 18, 0);
+	lv_obj_set_style_pad_row(workspace, THEME_SPACE_SECTION, 0);
 	lv_obj_set_flex_flow(workspace, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(workspace, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-	lv_obj_t *heading = lv_label_create(workspace);
-	lv_label_set_text(heading, "Sonix Atelier");
-	lv_obj_set_width(heading, lv_pct(100));
-	lv_obj_set_style_text_color(heading, lv_color_white(), 0);
-	lv_obj_set_style_text_font(heading, &font_ui_36_bold, 0);
-
 	mini_card = lv_btn_create(workspace);
-	lv_obj_set_size(mini_card, lv_pct(100), 146);
+	lv_obj_set_size(mini_card, lv_pct(100), 132);
 	lv_obj_add_style(mini_card, &theme_style_card, 0);
 	lv_obj_add_style(mini_card, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(mini_card, 26, 0);
+	lv_obj_set_style_radius(mini_card, THEME_RADIUS_CARD, 0);
 	lv_obj_set_style_border_width(mini_card, 1, 0);
 	lv_obj_set_style_border_opa(mini_card, LV_OPA_COVER, 0);
 	lv_obj_set_style_shadow_width(mini_card, 0, 0);
@@ -403,7 +418,7 @@ void main_menu_init(gui_config_t *cfg) {
 	lv_obj_set_event_bubble(mini_cover_box, true);
 
 	mini_cover_fallback = lv_image_create(mini_cover_box);
-	lv_image_set_src(mini_cover_fallback, &icon_atelier_record);
+	theme_bind_artwork(mini_cover_fallback, &icon_atelier_record);
 	lv_obj_center(mini_cover_fallback);
 
 	mini_cover_img = lv_image_create(mini_cover_box);
@@ -473,9 +488,9 @@ void main_menu_init(gui_config_t *cfg) {
 	lv_obj_set_clickable(mini_progress_bar, false);
 	lv_obj_set_event_bubble(mini_progress_bar, true);
 
-	lv_obj_t *apps = app_row(workspace);
+	shortcut_row = app_row(workspace);
 	for (size_t i = 0; i < sizeof(shortcuts) / sizeof(shortcuts[0]); i++) {
-		add_app(apps, &shortcuts[i], width / 3, false);
+		add_app(shortcut_row, &shortcuts[i], width / 3, false);
 	}
 
 	lv_obj_t *space = lv_obj_create(workspace);
@@ -484,14 +499,16 @@ void main_menu_init(gui_config_t *cfg) {
 	lv_obj_set_flex_grow(space, 1);
 
 	dock = app_row(workspace);
-	lv_obj_set_style_bg_opa(dock, LV_OPA_90, 0);
-	lv_obj_set_style_radius(dock, 30, 0);
+	lv_obj_set_style_bg_opa(dock, LV_OPA_COVER, 0);
+	lv_obj_set_style_radius(dock, THEME_RADIUS_CARD, 0);
 	lv_obj_set_style_border_width(dock, 1, 0);
 	lv_obj_set_style_pad_ver(dock, 10, 0);
 	for (size_t i = 0; i < sizeof(dock_apps) / sizeof(dock_apps[0]); i++) {
 		add_app(dock, &dock_apps[i], (width - 8) / 4, true);
 	}
 
+	fit_home_text();
+	fonts_register_change(fit_home_text);
 	main_menu_refresh_theme();
 	mini_refresh();
 

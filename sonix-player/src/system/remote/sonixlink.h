@@ -260,7 +260,7 @@ void sonixlink_set_thumbs_path(const char *path);
 // `paths` holds `count` entries starting at queue position `first`. `total` is
 // how long the queue really is, `position` where playback sits in it and
 // `revision` playlist_revision() when the window was read.
-void sonixlink_publish_queue(int total, int position, int first, const char *const *paths, int count,
+bool sonixlink_publish_queue(int total, int position, int first, const char *const *paths, int count,
 							 unsigned revision);
 
 // The start of the stretch the phone asked for last, or -1 when it has asked
