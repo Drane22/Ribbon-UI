@@ -38,11 +38,12 @@ if not HAS_CAIROSVG:
         sys.exit("needs cairosvg or gi/GdkPixbuf plus pillow")
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageFont
 except ImportError:
     sys.exit("needs pillow: pip install pillow")
 
 import io
+import struct
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ICON_DIR = os.path.join(REPO_ROOT, "assets", "icons")
@@ -412,7 +413,8 @@ ICONS = [
 # listed separately from the recolourable glyphs above. Stored at exactly the
 # size they are drawn at: LVGL does not scale them, so a larger bitmap would be
 # weight in the binary and nothing else.
-MAIN_MENU_ICON_SIZE = 128
+HOME_SHORTCUT_SIZE = 76
+HOME_DOCK_SIZE = 56
 SECTION_ICON_SIZE = 112
 
 COLOR_ICONS = [
@@ -423,9 +425,9 @@ COLOR_ICONS = [
     ("atelier-prism.png", "atelier_prism", 56),
     ("atelier-2048.png", "atelier_2048", 56),
     ("atelier-word.png", "atelier_word", 56),
-    ("atelier-games.png", "atelier_games", 80),
+    ("atelier-games.png", "atelier_games", HOME_SHORTCUT_SIZE),
     ("atelier-record.png", "atelier_record", 88),
-    ("atelier-cassette.png", "atelier_cassette", 112),
+    ("ribbon-boot.svg", "ribbon_boot", 128),
     # The quality badges under a track's title. Here rather than above because
     # the four are one shape in four colours -- teal, olive, amber, magenta --
     # and the white rendering would make them one icon repeated.
@@ -439,7 +441,7 @@ COLOR_ICONS = [
     ("sonixlink-icon-page.png", "sonixlink_page", 200),
     ("bluetooth-receiver-icon-page.png", "bluetooth_receiver_page", 200),
 
-    ("music.png", "menu_music", MAIN_MENU_ICON_SIZE),
+    ("music.png", "menu_music", HOME_DOCK_SIZE),
     # The Musica section's own grid.
     ("all.png", "menu_all", SECTION_ICON_SIZE),
     ("album.png", "menu_album", SECTION_ICON_SIZE),
@@ -451,8 +453,8 @@ COLOR_ICONS = [
     ("most-played.png", "menu_most_played", SECTION_ICON_SIZE),
     ("explorer.png", "menu_explorer", SECTION_ICON_SIZE),
     ("playlist.png", "menu_playlist", SECTION_ICON_SIZE),
-    ("streaming.png", "menu_streaming", MAIN_MENU_ICON_SIZE),
-    ("wireless.png", "menu_wireless", MAIN_MENU_ICON_SIZE),
+    ("streaming.png", "menu_streaming", HOME_SHORTCUT_SIZE),
+    ("wireless.png", "menu_wireless", HOME_DOCK_SIZE),
     # The Wireless section's own grid.
     ("wifi-settings.png", "menu_wifi_settings", SECTION_ICON_SIZE),
     ("bluetooth.png", "menu_bluetooth", SECTION_ICON_SIZE),
@@ -465,13 +467,13 @@ COLOR_ICONS = [
     ("qobuz.png", "menu_qobuz", SECTION_ICON_SIZE),
     ("radio.png", "menu_radio", SECTION_ICON_SIZE),
     ("podcast.png", "menu_podcast", SECTION_ICON_SIZE),
-    ("audiobooks.png", "menu_audiobooks", MAIN_MENU_ICON_SIZE),
+    ("audiobooks.png", "menu_audiobooks", HOME_SHORTCUT_SIZE),
     ("audiobook-library.png", "menu_audiobook_library", SECTION_ICON_SIZE),
     ("audiobook-series.png", "menu_audiobook_series", SECTION_ICON_SIZE),
     ("audiobook-author.png", "menu_audiobook_author", SECTION_ICON_SIZE),
     ("audiobook-continue.png", "menu_audiobook_continue", SECTION_ICON_SIZE),
-    ("settings.png", "menu_settings", MAIN_MENU_ICON_SIZE),
-    ("more.png", "menu_more", MAIN_MENU_ICON_SIZE),
+    ("settings.png", "menu_settings", HOME_DOCK_SIZE),
+    ("more.png", "menu_more", HOME_DOCK_SIZE),
     # What lives inside "More", at section size.
     ("dac.png", "menu_dac", SECTION_ICON_SIZE),
     ("gearboy.png", "menu_gearboy", SECTION_ICON_SIZE),
@@ -534,12 +536,55 @@ def render_color(path, size):
     return bytes(out), img.width, img.height
 
 
+def porcelain_icon(data, size):
+    """Keep the folds and hue while mapping dark tile faces onto porcelain."""
+    img = Image.frombytes("RGBA", (size, size), data, "raw", "BGRA")
+    # I8 keeps the second appearance small, including its alpha channel.
+    indexed = img.quantize(colors=256, method=Image.Quantize.FASTOCTREE)
+    palette = bytearray(1024)
+    for i in range(len(indexed.palette.palette) // 4):
+        r, g, b, alpha = indexed.palette.palette[i * 4:i * 4 + 4]
+        luma = (r * .299 + g * .587 + b * .114)
+        value = 252 - .86 * luma
+        rgb = [max(0, min(255, round(value + .65 * (c - luma)))) for c in (b, g, r)]
+        palette[i * 4:i * 4 + 4] = bytes([*rgb, alpha])
+    return palette + indexed.tobytes()
+
+
 def c_array(data, per_line=12):
     lines = []
     for i in range(0, len(data), per_line):
         chunk = ", ".join("0x%02x" % b for b in data[i:i + per_line])
         lines.append("\t" + chunk + ",")
     return "\n".join(lines)
+
+
+def render_rgb565(path, width, height):
+    with Image.open(path) as source:
+        image = source.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+    pixels = bytearray()
+    for r, g, b in struct.iter_unpack("BBB", image.tobytes()):
+        pixel = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        pixels.extend(pixel.to_bytes(2, "little"))
+    return pixels
+
+
+def write_boot_frames(mark):
+    """The early framebuffer JPEG matches the clipped first frame in startup_anim.c."""
+    font = ImageFont.truetype(os.path.join(REPO_ROOT, "assets/fonts/inter-bold.ttf"), 28)
+    accents = dict(blue="#b9dcfa", orange="#ff7800", yellow="#e5a50a",
+                   green="#2ec27e", purple="#9141ac", pink="#d56199")
+    for model, height in (("R1", 800), ("R3PII", 720)):
+        folder = os.path.join(REPO_ROOT, "..", "sonix-packer/assets", model, "etc/boot-logo")
+        for theme, bg, ink in (("dark", "#151825", "#f2f3ff"), ("light", "#f4f3fa", "#20243b")):
+            for name, accent in accents.items():
+                frame = Image.new("RGB", (480, height), bg)
+                fold = mark.crop((0, 0, 40, 128))
+                tinted = Image.blend(fold.convert("RGB"), Image.new("RGB", fold.size, accent), .2)
+                frame.paste(tinted, (176, height // 2 - 99), fold.getchannel("A"))
+                ImageDraw.Draw(frame).text((240, height // 2 + 32), "HiBy", font=font,
+                                           fill=ink, anchor="mm")
+                frame.save(os.path.join(folder, f"{theme}-theme-{name}.jpeg"), quality=94)
 
 
 def main():
@@ -549,12 +594,16 @@ def main():
     entries = [(f, n, s, False) for f, n, s in ICONS]
     entries += [(f, n, size, True) for f, n, size in COLOR_ICONS]
 
+    variants = []
     for filename, name, size, keep_colour in entries:
         path = os.path.join(ICON_DIR, filename)
         if not os.path.exists(path):
             sys.exit("missing icon: %s" % path)
 
         data, w, h = render_color(path, size) if keep_colour else render(path, size)
+
+        if name == "ribbon_boot":
+            write_boot_frames(Image.frombytes("RGBA", (w, h), data, "raw", "BGRA"))
 
         parts_c.append(
             "// %s, %dx%d\n"
@@ -574,21 +623,43 @@ def main():
         )
         parts_h.append("extern const lv_image_dsc_t icon_%s;" % name)
 
-    # An opaque half-resolution wallpaper stored in the panel's native RGB565.
-    wallpaper = Image.open(os.path.join(ICON_DIR, "atelier-dusk.png")).convert("RGB")
-    w, h = wallpaper.size
-    pixels = bytearray()
-    for r, g, b in wallpaper.getdata():
-        pixel = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
-        pixels.extend(pixel.to_bytes(2, "little"))
-    parts_c.append(
-        f"static const uint8_t dusk_pixels[] = {{\n{c_array(pixels)}\n}};\n"
-        "const lv_image_dsc_t atelier_dusk = {\n"
-        f"\t.header = {{.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, "
-        f".w = {w}, .h = {h}, .stride = {w * 2}}},\n"
-        "\t.data_size = sizeof(dusk_pixels), .data = dusk_pixels,\n};\n"
-    )
-    parts_h.append("extern const lv_image_dsc_t atelier_dusk;")
+        if keep_colour and filename.endswith(".png") and not name.endswith("_badge"):
+            light = "icon_" + name + "_porcelain"
+            pixels = porcelain_icon(data, w)
+            parts_c.append(
+                f"static const uint8_t {light}_pixels[] = {{\n{c_array(pixels)}\n}};\n"
+                f"static const lv_image_dsc_t {light} = {{\n"
+                f"\t.header = {{.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_I8, "
+                f".w = {w}, .h = {h}, .stride = {w}}},\n"
+                f"\t.data_size = sizeof({light}_pixels), .data = {light}_pixels,\n}};\n"
+            )
+            variants.append(f"\t{{&icon_{name}, &{light}}},")
+    signature = "const lv_image_dsc_t *ribbon_icon_variant(const lv_image_dsc_t *src, bool dark)"
+    parts_h.append(signature + ";")
+    parts_c.append("static const struct { const lv_image_dsc_t *dark, *light; } variants[] = {\n" +
+                   "\n".join(variants) + "\n};\n" + signature + " {\n"
+                   "\tfor (size_t i = 0; i < LV_ARRAYLEN(variants); ++i) {\n"
+                   "\t\tif (src == variants[i].dark || src == variants[i].light)\n"
+                   "\t\t\treturn dark ? variants[i].dark : variants[i].light;\n\t}\n\treturn src;\n}\n")
+
+    # Both appearances use static, half-resolution RGB565 pixels on both panels.
+    for name in ("ribbon_midnight", "ribbon_porcelain"):
+        w, h = 240, 400
+        pixels = render_rgb565(os.path.join(ICON_DIR, name + ".png"), w, h)
+        parts_c.append(
+            f"static const uint8_t {name}_pixels[] = {{\n{c_array(pixels)}\n}};\n"
+            f"const lv_image_dsc_t {name} = {{\n"
+            f"\t.header = {{.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, "
+            f".w = {w}, .h = {h}, .stride = {w * 2}}},\n"
+            f"\t.data_size = sizeof({name}_pixels), .data = {name}_pixels,\n"
+            "};\n"
+        )
+        parts_h.append(f"extern const lv_image_dsc_t {name};")
+
+    player_dir = os.path.join(REPO_ROOT, "assets", "player")
+    sleeve = render_rgb565(os.path.join(player_dir, "sleeve.png"), 320, 320)
+    with open(os.path.join(player_dir, "sleeve.rgb565"), "wb") as output:
+        output.write(sleeve)
 
     header = (
         "/*\n"

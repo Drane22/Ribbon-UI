@@ -1,3 +1,4 @@
+#include "icons.h"
 #include "theme.h"
 
 #include "src/system/device/bootlogo.h"
@@ -21,42 +22,38 @@ lv_style_t theme_style_accent_bg;	   // anything that must follow the accent
 lv_style_t theme_style_accent_ink;	   // text/icons drawn over `theme_style_accent_bg`
 lv_style_t theme_style_slider_track;   // a slider's unfilled part
 
-// Midnight Titanium — Dark (default): deep obsidian canvas #0B0E12, titanium
-// surface #141A21, elevated card #1C242E, hairline border #29323D, Ice Blue
-// accent #9CC9F2.
+// Ribbon surfaces. Each appearance has its own text and border contrast.
 static theme_palette_t palette_dark = {
-	.screen_bg = LV_COLOR_MAKE(11, 14, 18),		   // #0B0E12
-	.surface = LV_COLOR_MAKE(20, 26, 33),		   // #141A21
-	.surface_pressed = LV_COLOR_MAKE(34, 43, 55),  // #222B37
-	.elevated = LV_COLOR_MAKE(28, 36, 46),		   // #1C242E
-	.border = LV_COLOR_MAKE(41, 50, 61),		   // #29323D
-	.panel = LV_COLOR_MAKE(17, 22, 28),			   // #11161C
-	.cover_bg = LV_COLOR_MAKE(28, 36, 46),		   // #1C242E
-	.text_primary = LV_COLOR_MAKE(244, 246, 248),  // #F4F6F8
-	.text_secondary = LV_COLOR_MAKE(152, 163, 175),// #98A3AF
-	.accent = LV_COLOR_MAKE(156, 201, 242),		   // #9CC9F2
-	.accent_pressed = LV_COLOR_MAKE(121, 181, 232),// #79B5E8
-	.highlight = LV_COLOR_MAKE(215, 235, 255),	   // #D7EBFF
-	.accent_ink = LV_COLOR_MAKE(11, 14, 18),	   // #0B0E12
+	.screen_bg = LV_COLOR_MAKE(16, 18, 30),
+	.surface = LV_COLOR_MAKE(34, 38, 66),
+	.surface_pressed = LV_COLOR_MAKE(45, 51, 80),
+	.elevated = LV_COLOR_MAKE(37, 42, 66),
+	.border = LV_COLOR_MAKE(69, 75, 105),
+	.panel = LV_COLOR_MAKE(23, 26, 41),
+	.cover_bg = LV_COLOR_MAKE(27, 31, 51),
+	.text_primary = LV_COLOR_MAKE(239, 244, 252),
+	.text_secondary = LV_COLOR_MAKE(165, 174, 197),
+	.accent = LV_COLOR_MAKE(185, 220, 250),
+	.accent_pressed = LV_COLOR_MAKE(138, 174, 219),
+	.highlight = LV_COLOR_MAKE(220, 238, 255),
+	.accent_ink = LV_COLOR_MAKE(16, 18, 30),
 	.dark = true,
 };
 
-// Porcelain — Light: crisp warm-cool neutral #F4F5F7, pure white cards,
-// elevated #EAEDF1, border #D8DEE5, slate text #171B22 / #697482.
 static theme_palette_t palette_light = {
-	.screen_bg = LV_COLOR_MAKE(244, 245, 247),	   // #F4F5F7
-	.surface = LV_COLOR_MAKE(255, 255, 255),	   // #FFFFFF
-	.surface_pressed = LV_COLOR_MAKE(225, 229, 236),// #E1E5EC
-	.elevated = LV_COLOR_MAKE(234, 237, 241),	   // #EAEDF1
-	.border = LV_COLOR_MAKE(216, 222, 229),		   // #D8DEE5
-	.panel = LV_COLOR_MAKE(255, 255, 255),		   // #FFFFFF
-	.cover_bg = LV_COLOR_MAKE(234, 237, 241),	   // #EAEDF1
-	.text_primary = LV_COLOR_MAKE(23, 27, 34),	   // #171B22
-	.text_secondary = LV_COLOR_MAKE(105, 116, 130),// #697482
-	.accent = LV_COLOR_MAKE(156, 201, 242),		   // #9CC9F2
-	.accent_pressed = LV_COLOR_MAKE(121, 181, 232),// #79B5E8
-	.highlight = LV_COLOR_MAKE(215, 235, 255),	   // #D7EBFF
-	.accent_ink = LV_COLOR_MAKE(11, 14, 18),	   // #0B0E12
+	.screen_bg = LV_COLOR_MAKE(242, 243, 251),
+	.surface = LV_COLOR_MAKE(253, 253, 255),
+	.surface_pressed = LV_COLOR_MAKE(225, 228, 244),
+	.elevated = LV_COLOR_MAKE(235, 237, 248),
+	.border = LV_COLOR_MAKE(198, 203, 223),
+	.panel = LV_COLOR_MAKE(248, 248, 253),
+	.cover_bg = LV_COLOR_MAKE(228, 231, 244),
+	.text_primary = LV_COLOR_MAKE(26, 30, 52),
+	.text_secondary = LV_COLOR_MAKE(82, 92, 119),
+	.accent = LV_COLOR_MAKE(185, 220, 250),
+	.accent_pressed = LV_COLOR_MAKE(138, 174, 219),
+	.highlight = LV_COLOR_MAKE(220, 238, 255),
+	.accent_ink = LV_COLOR_MAKE(16, 18, 30),
 	.dark = false,
 };
 
@@ -77,10 +74,10 @@ static theme_palette_t tinted;
 
 static theme_palette_t *active = &palette_dark;
 
-// The accent presets, ordered with Ice Blue (#9CC9F2) as the default, then
+// The accent presets, ordered with Ice Blue (#B9DCFA) as the default, then
 // warm to cool -- orange, yellow, green, purple, pink.
 static const lv_color_t ACCENT_COLORS[THEME_ACCENT_COUNT] = {
-	LV_COLOR_MAKE(156, 201, 242), // ice blue (#9CC9F2, the default)
+	LV_COLOR_MAKE(185, 220, 250), // ice blue (#B9DCFA, the default)
 	LV_COLOR_MAKE(255, 120, 0),	  // orange (#ff7800)
 	LV_COLOR_MAKE(229, 165, 10),  // yellow (#e5a50a)
 	LV_COLOR_MAKE(46, 194, 126),  // green (#2ec27e)
@@ -103,8 +100,8 @@ static lv_color_t contrast_ink_for(lv_color_t bg) {
 
 static void set_palette_accent(int index) {
 	lv_color_t acc = ACCENT_COLORS[index];
-	lv_color_t pressed = (index == 0) ? lv_color_make(121, 181, 232) : mix_color(acc, lv_color_black(), 0.18f);
-	lv_color_t hl = (index == 0) ? lv_color_make(215, 235, 255) : mix_color(acc, lv_color_white(), 0.45f);
+	lv_color_t pressed = (index == 0) ? lv_color_make(138, 174, 219) : mix_color(acc, lv_color_black(), 0.18f);
+	lv_color_t hl = (index == 0) ? lv_color_make(220, 238, 255) : mix_color(acc, lv_color_white(), 0.45f);
 	lv_color_t ink = contrast_ink_for(acc);
 
 	palette_dark.accent = acc;
@@ -339,6 +336,18 @@ const theme_palette_t *theme(void) { return active; }
 
 bool theme_is_dark(void) { return active->dark; }
 
+static void refresh_artwork(lv_event_t *event) {
+	lv_obj_t *image = lv_event_get_target_obj(event);
+	const lv_image_dsc_t *src = lv_image_get_src(image);
+	const lv_image_dsc_t *wanted = ribbon_icon_variant(src, theme_is_dark());
+	if (wanted != src) lv_image_set_src(image, wanted);
+}
+
+void theme_bind_artwork(lv_obj_t *image, const lv_image_dsc_t *src) {
+	lv_image_set_src(image, ribbon_icon_variant(src, theme_is_dark()));
+	lv_obj_add_event_cb(image, refresh_artwork, LV_EVENT_STYLE_CHANGED, NULL);
+}
+
 void theme_set_dark(bool dark) {
 	if (active->dark == dark) {
 		return;
@@ -368,8 +377,8 @@ static int screen_gen_count;
 static int screen_gen_capacity;
 
 // True when `screen` still carries an older palette than the one in force, and
-// records it as walked for this one. A screen this has never seen is taken as
-// current: it was built from the styles as they stand.
+// records it as walked for this one. A prebuilt screen may first be shown
+// after the user has already changed appearance.
 //
 // An allocation that fails costs a walk per page change rather than a page
 // with the wrong colours, which is why the failure is silent here.
@@ -398,7 +407,7 @@ static bool screen_is_stale(lv_obj_t *screen) {
 	screen_gens[screen_gen_count].screen = screen;
 	screen_gens[screen_gen_count].generation = palette_generation;
 	screen_gen_count++;
-	return false;
+	return true; // A prebuilt page may first open after a palette change.
 }
 
 // One tree, refreshed against the styles it carries. LV_STYLE_PROP_ANY takes

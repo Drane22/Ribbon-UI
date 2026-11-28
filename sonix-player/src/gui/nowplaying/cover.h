@@ -16,6 +16,7 @@
 // that shows the picture does not work it out again every time it opens.
 typedef struct {
 	lv_image_dsc_t dsc;	 // hand this straight to lv_image_set_src()
+	uint64_t source_id; // identity of the decoded artwork, zero if unknown
 	uint8_t *pixels;	 // pixel buffer referenced by dsc.data
 	bool has_tone;		 // the three below are filled in
 	uint32_t tone;		 // cover_page_tone() at COVER_PAGE_LIGHT_FROM: the sleeve's colour,

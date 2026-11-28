@@ -5,7 +5,6 @@
 
 extern const uint16_t scene_cliffs[], scene_reef[], scene_observatory[], scene_crystal[];
 extern const uint16_t scene_enamel[];
-extern const lv_image_dsc_t scene_tabletop_image, scene_lake_image;
 void scene_backdrop(arcade_fb_t *fb, const uint16_t *art, int first_row, int last_row);
 void scene_sphere(arcade_fb_t *fb, int cx, int cy, int radius, uint16_t color);
 

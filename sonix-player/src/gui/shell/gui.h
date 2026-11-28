@@ -21,7 +21,6 @@ typedef struct {
 #define VOLUME_WARN_COLOR lv_color_make(224, 60, 50)
 
 void gui_init(gui_config_t *cfg);
-bool gui_first_boot_active(void);
 
 // The bridge from any thread to the UI thread: `cb(user)` runs on the UI
 // thread within a few tens of milliseconds.
@@ -111,9 +110,6 @@ void gui_notify_key(gui_key_t key);
 // New volume level, already applied to the hardware: this only updates what is
 // on screen.
 void gui_notify_volume(int percent);
-
-// The power key was held down.
-void gui_notify_power_menu(void);
 
 // Whether obj is still one of the objects on a display. It compares the pointer
 // against the live widget tree and never reads through it, so a pointer to an

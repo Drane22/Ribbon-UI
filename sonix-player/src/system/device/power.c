@@ -145,6 +145,7 @@ static bool g_bt_powered_down;			// the boot-time stack has already been put dow
 // Cross-thread fields: written by input threads, read by the state machine.
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_power_button_pending = false;
+static bool g_shutdown_pending;
 static uint32_t g_last_button_activity_ms; // last physical-button/explicit activity
 
 // --- Small sysfs helpers ---
@@ -1013,7 +1014,8 @@ static void rtc_alarm_arm(void) {
 		   battery_first ? "to look at the battery" : "for the automatic shutdown");
 }
 
-void power_shutdown(void) {
+static void power_finish(bool restart) {
+	config_save();
 	// Where the music had got to, before anything else stops. The player's own
 	// poll writes this only every ten seconds while playing and on a change of
 	// state, so without this flush a power-off loses up to ten seconds -- and a
@@ -1026,6 +1028,11 @@ void power_shutdown(void) {
 	// last set is otherwise lost the moment the power goes.
 	clock_shutdown();
 
+#ifdef HOST_BUILD
+	printf("power: simulator %s\n", restart ? "restart" : "shutdown");
+	logging_flush();
+	exit(EXIT_SUCCESS);
+#else
 	// The radio database is on the card: close it so its journal is tidied
 	// away before the power goes, rather than left for the next boot to find.
 	radio_store_close();
@@ -1048,7 +1055,7 @@ void power_shutdown(void) {
 	// across a shutdown -- mp2731_shutdown writes it from the property it has
 	// stored -- and a device put away at its charge limit would meet the next
 	// cable with a charger that does nothing.
-	power_charging_release();
+	if (!restart) power_charging_release();
 
 	// Last, after everything above that writes to the card: a library check
 	// running in the background is stopped, the databases closed and the card
@@ -1058,23 +1065,27 @@ void power_shutdown(void) {
 
 	// With the cable in, off is the charging screen, as on the stock player:
 	// the device restarts into it (chargescreen.h) rather than powering down.
-	bool to_charge = usb_vbus_present() && chargescreen_mark(CHARGESCREEN_MARK_REQUESTED);
+	bool to_charge = !restart && usb_vbus_present() && chargescreen_mark(CHARGESCREEN_MARK_REQUESTED);
 	if (!to_charge) {
 		chargescreen_mark(CHARGESCREEN_MARK_NONE);
 	}
-	printf("power: %s\n", to_charge ? "restarting into the charging screen" : "powering off");
+	printf("power: %s\n", restart ? "restarting" : to_charge ? "restarting into the charging screen" : "powering off");
 	fflush(NULL);
 
-	int rc = system(to_charge ? "reboot" : "poweroff");
+	int rc = system(restart || to_charge ? "reboot" : "poweroff");
 	(void)rc;
 	sleep(8);
 
 	// Last resort if init never got there.
-	reboot(to_charge ? RB_AUTOBOOT : RB_POWER_OFF);
+	reboot(restart || to_charge ? RB_AUTOBOOT : RB_POWER_OFF);
+#endif
 }
 
+void power_shutdown(void) { power_finish(false); }
+void power_restart(void) { power_finish(true); }
+
 // The automatic shutdown, from the normal awake tick and from the RTC alarm
-// path just after a resume: the same way down as the power menu's.
+// path just after a resume: the same path as a power-button hold.
 static void power_auto_off_now(const char *why) {
 	printf("power: automatic shutdown: %s\n", why);
 	fflush(stdout);
@@ -1230,7 +1241,7 @@ static void suspend_to_ram(void) {
 	// within a couple of seconds of the deadline would switch the device off in
 	// the user's hand.
 	pthread_mutex_lock(&g_lock);
-	bool user_woke_it = g_power_button_pending;
+	bool user_woke_it = g_power_button_pending || g_shutdown_pending;
 	pthread_mutex_unlock(&g_lock);
 
 	bool rtc_woke_it = rc == 0 && g_rtc_alarm_armed && !user_woke_it;
@@ -1712,10 +1723,16 @@ static void power_timer_cb(lv_timer_t *timer) {
 	// 1. consume a queued power-button short-press
 	bool btn;
 	pthread_mutex_lock(&g_lock);
+	bool shutdown = g_shutdown_pending;
+	g_shutdown_pending = false;
 	btn = g_power_button_pending;
 	g_power_button_pending = false;
 	pthread_mutex_unlock(&g_lock);
 
+	if (shutdown) {
+		power_shutdown();
+		return;
+	}
 	if (btn) {
 		if ((int32_t)(now - g_ignore_button_until) >= 0) {
 			power_toggle_screen();
@@ -1829,6 +1846,13 @@ static void power_button_now(void *unused) {
 void power_notify_power_button(void) {
 	pthread_mutex_lock(&g_lock);
 	g_power_button_pending = true;
+	pthread_mutex_unlock(&g_lock);
+	gui_post(power_button_now, NULL);
+}
+
+void power_notify_long_press(void) {
+	pthread_mutex_lock(&g_lock);
+	g_shutdown_pending = true;
 	pthread_mutex_unlock(&g_lock);
 	gui_post(power_button_now, NULL);
 }

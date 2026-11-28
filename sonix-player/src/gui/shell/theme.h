@@ -5,6 +5,14 @@
 
 #include "lvgl/lvgl.h"
 
+enum {
+	THEME_RADIUS_CARD = 16,
+	THEME_RADIUS_CONTROL = 12,
+	THEME_SPACE_SECTION = 16,
+	THEME_HOME_DOCK_ICON = 56,
+	THEME_HOME_SHORTCUT_ICON = 76,
+};
+
 // The handful of colours the whole UI is built from. Two presets (dark and
 // light) live in theme.c; everything on screen pulls from the active one.
 typedef struct {
@@ -62,6 +70,8 @@ void theme_register_refresh(theme_refresh_cb_t cb);
 // white too, so a white knob needs a real grey outline not to vanish into
 // them. Call it when the slider is built and from the page's theme-refresh
 // callback -- the colour depends on the theme in force.
+void theme_bind_artwork(lv_obj_t *image, const lv_image_dsc_t *src);
+
 void theme_apply_slider_knob(lv_obj_t *slider);
 
 // Builds the shared styles. Call once, before any screen is created.

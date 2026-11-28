@@ -15,7 +15,6 @@
 #include "src/system/device/usb.h"
 
 #define GRID_GAP 14
-#define TILE_RADIUS 12 // Adwaita card radius
 
 static void unavailable_cb(lv_event_t *e) {
 	if (player_sheet_drag_active() || switcher_back_drag_active() || coverflow_drag_active()) {
@@ -53,7 +52,7 @@ void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, co
 		return;
 	}
 	if (icon) {
-		lv_image_set_src(lv_obj_get_child(tile, TILE_ICON_CHILD), icon);
+		lv_image_set_src(lv_obj_get_child(tile, TILE_ICON_CHILD), ribbon_icon_variant(icon, theme_is_dark()));
 	}
 	if (label) {
 		lv_label_set_text(lv_obj_get_child(tile, TILE_LABEL_CHILD), tr(label));
@@ -65,7 +64,7 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int h
 	lv_obj_set_size(tile, width, height);
 	lv_obj_add_style(tile, &theme_style_card, 0);
 	lv_obj_add_style(tile, &theme_style_card_pressed, LV_STATE_PRESSED);
-	lv_obj_set_style_radius(tile, TILE_RADIUS, 0);
+	lv_obj_set_style_radius(tile, THEME_RADIUS_CARD, 0);
 	lv_obj_set_style_shadow_width(tile, 0, 0);
 	lv_obj_set_style_pad_all(tile, 8, 0);
 
@@ -81,7 +80,7 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int h
 	// The tile artwork keeps its own colours, so unlike the interface glyphs it
 	// is not run through the theme's recolour.
 	lv_obj_t *icon = lv_image_create(tile);
-	lv_image_set_src(icon, entry->icon);
+	theme_bind_artwork(icon, entry->icon);
 
 	// The caption wraps rather than running out of the tile: a translated label
 	// such as "Album-Interpreten" does not fit on one line. Centred, because a

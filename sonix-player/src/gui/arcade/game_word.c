@@ -1,5 +1,4 @@
 #include "game_word.h"
-#include "arcade_scene.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,7 +65,7 @@ static const char guesses[][COLS + 1] = {
 };
 
 static arcade_shell_t *shell;
-static lv_obj_t *board, *board_rows[ROWS], *tiles[ROWS][COLS], *letters[ROWS][COLS], *keys[26];
+static lv_obj_t *wallpaper, *board, *board_rows[ROWS], *tiles[ROWS][COLS], *letters[ROWS][COLS], *keys[26];
 static lv_obj_t *title_mode_btn, *title_mode_lbl, *title_hard_btn, *title_hard_lbl;
 static lv_obj_t *hud_hard_btn, *hud_hard_lbl;
 static char entries[ROWS][COLS + 1];
@@ -103,8 +102,7 @@ static const char *practice_answer(void) {
 		config_set_int("word", "practice_seed", (arcade_rng_next(&seed) & 0x7fffffffu) | 1u);
 	}
 	config_set_int("word", "practice_cursor", (cursor + 1) % LV_ARRAYLEN(bag));
-	config_save();
-	return answers[bag[cursor]];
+	return answers[bag[cursor]]; // save_board commits the deal and cursor together.
 }
 static float reveal_ms;
 static int shown;
@@ -242,7 +240,7 @@ static void refresh_mode_pills(void) {
 
 static void paint(lv_obj_t *obj, mark_t mark, bool key) {
 	const theme_palette_t *p = theme();
-	const uint32_t colors[] = {0, 0x455369, 0x88581a, 0x126748};
+	const uint32_t colors[] = {0, 0x505970, 0x88581a, 0x126748};
 	lv_color_t bg = mark ? lv_color_hex(colors[mark]) : key ? p->elevated : p->surface;
 	lv_obj_set_style_bg_color(obj, bg, 0);
 	lv_obj_set_style_text_color(obj, mark ? lv_color_white() : p->text_primary, 0);
@@ -301,11 +299,23 @@ static void show_attempt(void) {
 	refresh_mode_pills();
 }
 
-static void save_daily(void) {
+// Keep the daily history keys readable by existing installations. Practice and
+// series also need the dealt word so resuming never advances the shuffle bag.
+static void save_board(void) {
 	char history[ROWS * COLS + 1] = "";
 	for (int i = 0; i < row; i++) memcpy(history + i * COLS, entries[i], COLS);
-	config_set_int("word", "day", (long)day_id);
-	config_set("word", "guesses", history);
+	config_set("word", "mode", daily ? "daily" : series ? "series" : "practice");
+	if (daily) config_set_int("word", "day", day_id);
+	else config_set("word", "answer", answer);
+	config_set("word", daily ? "guesses" : "practice_guesses", history);
+	config_set("word", "draft", entries[row]);
+	config_set_bool("word", "submitted", false);
+	if (series) {
+		config_set_int("word", "round", series_round);
+		config_set_int("word", "series_guesses", series_guesses);
+		config_set_int("word", "series_wins", series_wins);
+	}
+	config_save();
 }
 
 static void next_series_puzzle(arcade_shell_t *s, void *ctx) {
@@ -313,6 +323,7 @@ static void next_series_puzzle(arcade_shell_t *s, void *ctx) {
 	series_round++;
 	reset_board();
 	answer = practice_answer();
+	save_board();
 	arcade_shell_set_end_continue(s, NULL, NULL);
 	arcade_shell_resume_playing(s);
 	redraw();
@@ -324,8 +335,10 @@ static void finish_row(void) {
 	bool won = !strcmp(entries[row], answer);
 	row++;
 	fill = 0;
-	if (daily) save_daily();
 	if (won || row == ROWS) {
+		config_set("word", "mode", "");
+		config_set_bool("word", "submitted", false);
+		config_set("word", "draft", "");
 		if (series) {
 			series_guesses += row;
 			series_wins += won;
@@ -336,18 +349,21 @@ static void finish_row(void) {
 			arcade_shell_set_end_score_visible(shell, false);
 			arcade_shell_set_end_heading(shell, tr("word_series"));
 			if (series_round < 3) {
+				config_set("word", "mode", "series_next");
+				config_set_int("word", "series_wins", series_wins);
+				config_set_int("word", "series_guesses", series_guesses);
 				arcade_shell_set_end_continue(shell, tr("word_next_puzzle"), next_series_puzzle);
 			} else if (series_wins == 3) {
 				long best = config_get_int("word", "series_fewest", 0);
 				if (!best || series_guesses < best) {
 					config_set_int("word", "series_fewest", series_guesses);
-					config_save();
 					best = series_guesses;
 				}
 				snprintf(summary, sizeof(summary), "%s %d   ·   %s %ld", tr("word_guesses_used"),
 						 series_guesses, tr("arcade_best"), best);
 				arcade_shell_set_end_summary(shell, summary);
 			}
+			config_save();
 			arcade_shell_trigger_game_over(shell, 340);
 			return;
 		}
@@ -420,10 +436,11 @@ static void finish_row(void) {
 		arcade_shell_set_end_summary(shell, summary);
 		arcade_shell_trigger_game_over(shell, 340);
 		refresh_mode_pills();
+		config_save();
 	} else {
+		save_board();
 		show_attempt();
 	}
-	if (daily || won || row == ROWS) config_save();
 }
 
 static bool word_idle(const void *ctx) {
@@ -475,9 +492,38 @@ static void shake_current_row(const char *msg) {
 	lv_anim_start(&a);
 }
 
+static bool editable(void) {
+	return arcade_shell_state(shell) == ARCADE_ST_PLAYING && !revealing && row < ROWS &&
+		   !(row && !strcmp(entries[row - 1], answer));
+}
+
+static void remove_letter(int col) {
+	if (!editable() || col < 0 || col >= fill) return;
+	arcade_sfx_play(ARCADE_SFX_TAP);
+	memmove(&entries[row][col], &entries[row][col + 1], fill - col);
+	fill--;
+	for (int i = col; i <= fill; ++i) {
+		char letter[2] = {entries[row][i], 0};
+		lv_label_set_text(letters[row][i], letter);
+	}
+	config_set("word", "draft", entries[row]);
+}
+
+static void tile_click(lv_event_t *e) {
+	int index = (int)(intptr_t)lv_event_get_user_data(e);
+	if (index / COLS == row) remove_letter(index % COLS);
+}
+
+static void begin_reveal(void) {
+	grade(entries[row], answer, marks[row]);
+	reveal_ms = 0;
+	shown = 0;
+	revealing = true;
+	arcade_shell_mark_dirty(shell);
+}
+
 static void key_click(lv_event_t *e) {
-	if (arcade_shell_state(shell) != ARCADE_ST_PLAYING || revealing || row >= ROWS ||
-		(row && !strcmp(entries[row - 1], answer))) return;
+	if (!editable()) return;
 	int ch = (intptr_t)lv_event_get_user_data(e);
 	if (ch == '\n') {
 		if (fill < COLS) {
@@ -494,24 +540,19 @@ static void key_click(lv_event_t *e) {
 			return;
 		}
 		arcade_sfx_play(ARCADE_SFX_SLIDE);
-		grade(entries[row], answer, marks[row]);
-		reveal_ms = 0;
-		shown = 0;
-		revealing = true;
-		arcade_shell_mark_dirty(shell);
+		config_set_bool("word", "submitted", true);
+		config_save();
+		begin_reveal();
 		return;
 	}
 	if (ch == '\b') {
-		if (!fill) return;
-		arcade_sfx_play(ARCADE_SFX_TAP);
-		fill--;
-		entries[row][fill] = 0;
-		lv_label_set_text(letters[row][fill], "");
+		remove_letter(fill - 1);
 		return;
 	}
 	if (fill == COLS) return;
 	arcade_sfx_play_pitch(ARCADE_SFX_TAP, fill);
 	entries[row][fill] = (char)ch;
+	config_set("word", "draft", entries[row]);
 	char letter[2] = {(char)ch, 0};
 	lv_label_set_text(letters[row][fill], letter);
 	lv_anim_t a;
@@ -594,13 +635,11 @@ static void build_board(void) {
 
 	lv_obj_t *root = arcade_shell_content(shell);
 	int w = arcade_shell_width(shell), h = arcade_shell_height(shell);
-	lv_obj_t *sky = lv_image_create(root);
-	lv_image_set_src(sky, &scene_lake_image);
-	lv_obj_set_style_image_recolor(sky, lv_color_hex(0x19263a), 0);
-	lv_obj_set_style_image_recolor_opa(sky, 76, 0);
-	lv_obj_set_size(sky, w, h);
-	lv_image_set_inner_align(sky, LV_IMAGE_ALIGN_STRETCH);
-	lv_obj_set_clickable(sky, false);
+	wallpaper = lv_image_create(root);
+	lv_image_set_src(wallpaper, theme_is_dark() ? &ribbon_midnight : &ribbon_porcelain);
+	lv_obj_set_size(wallpaper, w, h);
+	lv_image_set_inner_align(wallpaper, LV_IMAGE_ALIGN_STRETCH);
+	lv_obj_set_clickable(wallpaper, false);
 	int key_h = LV_CLAMP(43, h / 15, 55);
 	int pitch = (w - 12) / 10;
 	int keyboard_y = h - 3 * (key_h + 6) - 12;
@@ -627,6 +666,7 @@ static void build_board(void) {
 			lv_obj_set_style_border_width(tile, 1, 0);
 			lv_obj_set_style_transform_pivot_y(tile, size / 2, 0);
 			lv_obj_set_scrollable(tile, false);
+			lv_obj_add_event_cb(tile, tile_click, LV_EVENT_CLICKED, (void *)(intptr_t)(r * COLS + c));
 			letters[r][c] = lv_label_create(tile);
 			lv_obj_set_style_text_font(letters[r][c], &font_ui_24_bold, 0);
 			lv_obj_center(letters[r][c]);
@@ -681,21 +721,7 @@ static void start(arcade_shell_t *s, void *ctx) {
 	series_round = 1;
 	series_wins = series_guesses = 0;
 	answer = daily ? answers[(day_id * 2654435761u) % LV_ARRAYLEN(answers)] : practice_answer();
-	if (daily && config_get_int("word", "day", 0) == (long)day_id) {
-		const char *history = config_get("word", "guesses", "");
-		size_t len = strlen(history);
-		if (len % COLS == 0 && len < ROWS * COLS) {
-			while (row < (int)(len / COLS)) {
-				char *guess = entries[row];
-				memcpy(guess, history + row * COLS, COLS);
-				if (!valid_word(guess) || !strcmp(guess, answer)) {
-					memset(guess, 0, COLS + 1);
-					break;
-				}
-				grade(guess, answer, marks[row++]);
-			}
-		}
-	}
+	save_board();
 	redraw();
 	show_attempt();
 }
@@ -719,27 +745,87 @@ void game_word_hub_status(int *puzzle_num_out, int *streak_out, bool *solved_tod
 static void refresh_theme(arcade_shell_t *s, void *ctx) {
 	(void)s;
 	(void)ctx;
-	if (board) redraw();
+	if (board) {
+		lv_image_set_src(wallpaper, theme_is_dark() ? &ribbon_midnight : &ribbon_porcelain);
+		redraw();
+	}
+}
+
+bool game_word_has_saved(void) {
+	const char *mode = config_get("word", "mode", "");
+	if (!strcmp(mode, "practice") || !strcmp(mode, "series") || !strcmp(mode, "series_next")) {
+		return bsearch(config_get("word", "answer", ""), answers, LV_ARRAYLEN(answers),
+					   sizeof(answers[0]), compare_word) != NULL;
+	}
+	unsigned today;
+	calendar_day_ids(&today, NULL);
+	return !daily_done_today() && config_get_int("word", "day", 0) == (long)today &&
+		   (!strcmp(mode, "daily") || config_get("word", "guesses", "")[0]);
 }
 
 static bool word_has_saved(const void *ctx) {
 	(void)ctx;
-	int prog = 0;
-	game_word_hub_status(NULL, NULL, NULL, &prog);
-	return prog > 0;
+	return game_word_has_saved();
 }
 
 static void word_resume_saved(arcade_shell_t *s, void *ctx) {
-	prefer_practice = false;
-	series = false;
-	start(s, ctx);
+	const char *mode = config_get("word", "mode", "");
+	series = !strcmp(mode, "series") || !strcmp(mode, "series_next");
+	prefer_practice = series || !strcmp(mode, "practice");
+	daily = !prefer_practice;
+	calendar_day_ids(&day_id, NULL);
+	reset_board();
+	if (daily) {
+		answer = answers[(day_id * 2654435761u) % LV_ARRAYLEN(answers)];
+	} else {
+		answer = bsearch(config_get("word", "answer", ""), answers, LV_ARRAYLEN(answers),
+						 sizeof(answers[0]), compare_word);
+	}
+	if (series) {
+		series_round = LV_CLAMP(1, config_get_int("word", "round", 1), 3);
+		series_guesses = LV_CLAMP(0, config_get_int("word", "series_guesses", 0), ROWS * 3);
+		series_wins = LV_CLAMP(0, config_get_int("word", "series_wins", 0), 3);
+		if (!strcmp(mode, "series_next")) {
+			next_series_puzzle(s, ctx);
+			return;
+		}
+	}
+	const char *history = config_get("word", daily ? "guesses" : "practice_guesses", "");
+	size_t len = strlen(history);
+	if (len % COLS == 0 && len < ROWS * COLS) {
+		while (row < (int)(len / COLS)) {
+			memcpy(entries[row], history + row * COLS, COLS);
+			if (!valid_word(entries[row]) || !strcmp(entries[row], answer)) {
+				memset(entries[row], 0, COLS + 1);
+				break;
+			}
+			grade(entries[row], answer, marks[row]);
+			row++;
+		}
+	}
+	const char *draft = config_get("word", "draft", "");
+	size_t count = strlen(draft);
+	if (count <= COLS && strspn(draft, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == count) {
+		memcpy(entries[row], draft, count);
+		fill = (int)count;
+	}
+	if (fill == COLS && config_get_bool("word", "submitted", false) && valid_word(entries[row])) begin_reveal();
+	redraw();
+	show_attempt();
+}
+
+static void word_exit(arcade_shell_t *s, void *ctx) {
+	(void)s;
+	(void)ctx;
+	// Draft edits stay in memory while typing. Flush once on leaving the game.
+	config_save();
 }
 
 void game_word_open(gui_config_t *cfg) {
 	static const arcade_game_ops_t ops = {
 		.id = "word", .title_tag = "game_word", .subtitle_tag = "game_word_desc", .hint_tag = "game_word_hint",
-		.icon = &icon_atelier_word, .title_in_hud = true, .dark_backdrop = true, .target_fps = 30,
-		.on_enter = enter, .on_start = start, .has_saved_run = word_has_saved, .on_resume_saved = word_resume_saved,
+		.icon = &icon_atelier_word, .title_in_hud = true, .target_fps = 30,
+		.on_enter = enter, .on_start = start, .on_exit = word_exit, .has_saved_run = word_has_saved, .on_resume_saved = word_resume_saved,
 		.on_step = step, .is_idle = word_idle, .on_theme_changed = refresh_theme,
 	};
 	if (!shell) shell = arcade_shell_create(cfg, &ops, NULL);

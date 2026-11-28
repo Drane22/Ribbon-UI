@@ -236,7 +236,7 @@ extern const lv_image_dsc_t icon_atelier_2048;
 extern const lv_image_dsc_t icon_atelier_word;
 extern const lv_image_dsc_t icon_atelier_games;
 extern const lv_image_dsc_t icon_atelier_record;
-extern const lv_image_dsc_t icon_atelier_cassette;
+extern const lv_image_dsc_t icon_ribbon_boot;
 extern const lv_image_dsc_t icon_quality_lossy;
 extern const lv_image_dsc_t icon_quality_cd;
 extern const lv_image_dsc_t icon_quality_hifi;
@@ -283,6 +283,8 @@ extern const lv_image_dsc_t icon_menu_metronome;
 extern const lv_image_dsc_t icon_qobuz_badge;
 extern const lv_image_dsc_t icon_tidal_badge;
 extern const lv_image_dsc_t icon_podcast_badge;
-extern const lv_image_dsc_t atelier_dusk;
+const lv_image_dsc_t *ribbon_icon_variant(const lv_image_dsc_t *src, bool dark);
+extern const lv_image_dsc_t ribbon_midnight;
+extern const lv_image_dsc_t ribbon_porcelain;
 
 #endif // ICONS_H

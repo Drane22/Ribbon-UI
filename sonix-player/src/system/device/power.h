@@ -195,9 +195,10 @@ void power_charging_release(void);
 
 // Switches the device off the whole way: the playing position and the clock
 // saved, the streaming caches emptied, the card's databases closed and the
-// card unmounted, then `poweroff` through init. Does not return. The power
-// menu and the automatic shutdown both end here.
+// card unmounted, then `poweroff` through init. The button hold and automatic shutdown both end here.
 void power_shutdown(void);
+void power_restart(void);
+void power_notify_long_press(void);
 
 // Forbids or allows charging outright, on top of the percentage limit. Used by
 // DAC mode, where the point of not charging is to keep the charger's noise off

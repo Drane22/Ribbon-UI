@@ -69,6 +69,56 @@ static lv_color_t shape_seed(int sr, int sg, int sb, int sat_pct, int min_chroma
 	return lv_color_make((uint8_t)clamp_i(r, 0, 255), (uint8_t)clamp_i(g, 0, 255), (uint8_t)clamp_i(b, 0, 255));
 }
 
+// Group the small sample grid by hue before averaging. A sunset sleeve can
+// then contribute both orange sky and blue water without turning the wash grey.
+ambient_wash_t ambient_cover_wash(const lv_image_dsc_t *cover) {
+	ambient_wash_t wash = {lv_color_hex(0x34315B), lv_color_hex(0x253959)};
+	if (!cover || !cover->data || cover->header.cf != LV_COLOR_FORMAT_RGB565 ||
+		!cover->header.w || !cover->header.h) return wash;
+
+	enum { HUES = 8, NEUTRAL = HUES };
+	struct {
+		int r, g, b, weight;
+		int side[2];
+	} bins[HUES + 1] = {0};
+	for (int y = 0; y < 8; y++) {
+		const uint8_t *row = cover->data + ((2 * y + 1) * cover->header.h / 16) * cover->header.stride;
+		for (int x = 0; x < 8; x++) {
+			uint16_t px;
+			memcpy(&px, row + 2 * ((2 * x + 1) * cover->header.w / 16), sizeof(px));
+			lv_color_t c = lv_color_make(((px >> 11) & 31) * 255 / 31, ((px >> 5) & 63) * 255 / 63,
+										 (px & 31) * 255 / 31);
+			lv_color_hsv_t hsv = lv_color_to_hsv(c);
+			int bin = hsv.s >= 22 && hsv.v >= 12 ? ((hsv.h + 22) / 45) % HUES : NEUTRAL;
+			int weight = bin == NEUTRAL ? 12 : 35 + hsv.s;
+			bins[bin].r += weight * c.red;
+			bins[bin].g += weight * c.green;
+			bins[bin].b += weight * c.blue;
+			bins[bin].weight += weight;
+			bins[bin].side[x / 4] += weight;
+		}
+	}
+	int first = -1;
+	for (int side = 0; side < 2; side++) {
+		int best = 0, best_score = 0;
+		for (int i = 0; i <= HUES; i++) {
+			int score = bins[i].weight + bins[i].side[side];
+			if (i == first) score /= 3;
+			if (score > best_score) {
+				best = i;
+				best_score = score;
+			}
+		}
+		int w = bins[best].weight;
+		lv_color_t ink = shape_seed(bins[best].r / w, bins[best].g / w, bins[best].b / w,
+									88, 0, 165, side ? 55 : 66);
+		lv_color_t *edge = side ? &wash.right : &wash.left;
+		*edge = lv_color_mix(ink, *edge, 213);
+		first = best;
+	}
+	return wash;
+}
+
 void ambient_palette_fixed(int preset_index, uint32_t fixed_preset_rgb, ambient_palette_t *out) {
 	if (!out) {
 		return;
