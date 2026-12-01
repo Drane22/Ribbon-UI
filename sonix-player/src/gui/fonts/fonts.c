@@ -425,7 +425,7 @@ bool fonts_init(void) {
 // from a font is theirs to redo, from a callback registered below.
 // ---------------------------------------------------------------------------
 
-#define FONTS_CHANGE_CALLBACKS 8
+#define FONTS_CHANGE_CALLBACKS 12
 static void (*change_callbacks[FONTS_CHANGE_CALLBACKS])(void);
 static int change_callback_count;
 

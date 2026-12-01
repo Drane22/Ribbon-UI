@@ -267,4 +267,12 @@ void device_state_remember_note(void);
 void device_state_remember_flush(void);
 void device_state_remember_restored(const char *path, double position);
 
+// Samples live playback state and feeds Listening Stats interval accounting.
+void device_state_sync_listening_stats(void);
+
+// Sleep timer "Finish current track": when the playing track ends on its own,
+// the next one is loaded paused instead of played. One shot.
+void device_state_stop_after_track(bool on);
+bool device_state_stopping_after_track(void);
+
 #endif // DEVICE_STATE_H

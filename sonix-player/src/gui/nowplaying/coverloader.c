@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "src/gui/shell/gui.h"
 #include "src/system/device/power.h"
 #include "src/system/core/utils.h"
 
@@ -24,9 +25,35 @@ typedef struct {
 	bool done;	// a result is waiting to be collected
 	bool found; // ... and whether that result is a picture or "no artwork"
 	cover_image_t image;
+	cover_image_t hero_image;
 } slot_t;
 
 static slot_t slots[COVERLOADER_SLOTS];
+static void (*player_notify_cb)(void);
+static _Atomic int player_notify_queued;
+
+static void player_notify_trampoline(void *unused) {
+	(void)unused;
+	__atomic_store_n(&player_notify_queued, 0, __ATOMIC_RELEASE);
+	if (player_notify_cb) {
+		player_notify_cb();
+	}
+}
+
+static void post_player_notify(void) {
+	if (!player_notify_cb) {
+		return;
+	}
+	if (__atomic_exchange_n(&player_notify_queued, 1, __ATOMIC_ACQ_REL) == 0) {
+		if (!gui_post(player_notify_trampoline, NULL)) {
+			__atomic_store_n(&player_notify_queued, 0, __ATOMIC_RELEASE);
+		}
+	}
+}
+
+void coverloader_set_player_notify(void (*cb)(void)) {
+	player_notify_cb = cb;
+}
 
 // One file, two pictures out of a single decode: the player's cover and its
 // blurred backdrop, or the screensaver's photograph and the blurred block over
@@ -112,6 +139,7 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 		// `found` would leak a full-screen buffer per coverless track.
 		cover_free(&first);
 		cover_free(&second);
+		pthread_mutex_unlock(&lock);
 	} else {
 		job->done = true;
 		job->found = found;
@@ -123,8 +151,12 @@ static void run_dual_job(dual_job_t *job, dual_loader_t load) {
 				job->second.dsc.data = job->second.pixels;
 			}
 		}
+		bool notify = (job == &player_job);
+		pthread_mutex_unlock(&lock);
+		if (notify) {
+			post_player_notify();
+		}
 	}
-	pthread_mutex_unlock(&lock);
 }
 
 static void *worker(void *arg) {
@@ -201,10 +233,11 @@ static void *worker(void *arg) {
 		slot->running = true;
 		pthread_mutex_unlock(&lock);
 
-		cover_image_t image;
+		cover_image_t image = {0};
+		cover_image_t hero_image = {0};
 		bool found;
 		if (share_w < 0) {
-			found = cover_load_carousel(path, -share_w, share_h, size, &image);
+			found = cover_load_carousel_pair(path, -share_w, share_h, size, &image, &hero_image);
 		} else if (share_w > 0) {
 			found = cover_load_shared(path, share_w, share_h, size, &image);
 		} else {
@@ -218,18 +251,28 @@ static void *worker(void *arg) {
 			// The row moved on during the decode. Nobody wants this.
 			if (found) {
 				cover_free(&image);
+				cover_free(&hero_image);
 			}
+			pthread_mutex_unlock(&lock);
 		} else {
 			slot->done = true;
 			slot->found = found;
 			slot->image = image;
+			slot->hero_image = hero_image;
 			if (found) {
 				// The descriptor points into its own pixel buffer, which has
 				// not moved; only the struct describing it was copied.
 				slot->image.dsc.data = slot->image.pixels;
+				if (slot->hero_image.pixels) {
+					slot->hero_image.dsc.data = slot->hero_image.pixels;
+				}
+			}
+			bool notify = (index == COVERLOADER_CAROUSEL_PREV || index == COVERLOADER_CAROUSEL_NEXT);
+			pthread_mutex_unlock(&lock);
+			if (notify) {
+				post_player_notify();
 			}
 		}
-		pthread_mutex_unlock(&lock);
 	}
 
 	return NULL;
@@ -262,10 +305,12 @@ static void discard(slot_t *slot) {
 
 	if (slot->done && slot->found) {
 		cover_free(&slot->image);
+		cover_free(&slot->hero_image);
 	}
 	slot->done = false;
 	slot->found = false;
 	memset(&slot->image, 0, sizeof(slot->image));
+	memset(&slot->hero_image, 0, sizeof(slot->hero_image));
 }
 
 void coverloader_request(int slot_index, const char *path, int size) {
@@ -364,6 +409,7 @@ bool coverloader_take(int slot_index, cover_image_t *out, bool *finished) {
 	if (found) {
 		*out = slot->image;
 		out->dsc.data = out->pixels;
+		cover_free(&slot->hero_image);
 	}
 
 	// Handed over: the slot keeps nothing, so releasing it later cannot free
@@ -371,6 +417,48 @@ bool coverloader_take(int slot_index, cover_image_t *out, bool *finished) {
 	slot->done = false;
 	slot->found = false;
 	memset(&slot->image, 0, sizeof(slot->image));
+	memset(&slot->hero_image, 0, sizeof(slot->hero_image));
+
+	pthread_mutex_unlock(&lock);
+	return found;
+}
+
+bool coverloader_take_carousel(int slot_index, cover_image_t *peek_out, cover_image_t *hero_out, bool *finished) {
+	if (finished) {
+		*finished = false;
+	}
+	if (slot_index < 0 || slot_index >= COVERLOADER_SLOTS || !peek_out || !hero_out) {
+		return false;
+	}
+	memset(peek_out, 0, sizeof(*peek_out));
+	memset(hero_out, 0, sizeof(*hero_out));
+
+	pthread_mutex_lock(&lock);
+	slot_t *slot = &slots[slot_index];
+
+	if (!slot->done) {
+		pthread_mutex_unlock(&lock);
+		return false;
+	}
+
+	if (finished) {
+		*finished = true;
+	}
+
+	bool found = slot->found;
+	if (found) {
+		*peek_out = slot->image;
+		peek_out->dsc.data = peek_out->pixels;
+		*hero_out = slot->hero_image;
+		if (hero_out->pixels) {
+			hero_out->dsc.data = hero_out->pixels;
+		}
+	}
+
+	slot->done = false;
+	slot->found = false;
+	memset(&slot->image, 0, sizeof(slot->image));
+	memset(&slot->hero_image, 0, sizeof(slot->hero_image));
 
 	pthread_mutex_unlock(&lock);
 	return found;

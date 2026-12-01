@@ -4,6 +4,8 @@
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,10 +33,13 @@ static const shape_t shapes[] = {
 };
 static const uint16_t colors[] = {0x3dd7, 0x5d9f, 0xb4fb, 0xfe2b, 0x9c5f, 0xeb70};
 
+typedef enum { MOSAIC_RELEASED, MOSAIC_FROM_TRAY, MOSAIC_FROM_BOARD } mosaic_press_t;
+
 typedef struct {
 	uint8_t cells[GRID][GRID], flash[GRID][GRID];
 	int tray[3], prism_slot, goal;
 	int selected, col, row, finger_x, finger_y;
+	mosaic_press_t press;
 	int fade, placed_x, placed_y, placed_shape;
 	int streak, since_clear;
 	bool snapping, animating;
@@ -145,19 +150,23 @@ static void sync_sub_hud(arcade_shell_t *s, const mosaic_t *g) {
 }
 
 static void save_mosaic_state(arcade_shell_t *s, mosaic_t *g) {
-	char buf[220];
-	int pos = 0;
+	// Four bits cover an empty cell, six colors, and their prism variants.
+	// The complete v1 record fits in a single 127-character config value.
+	char buf[128] = "v1:";
+	size_t pos = 3;
 	for (int r = 0; r < GRID; r++) {
 		for (int c = 0; c < GRID; c++) {
-			pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "%02X", (unsigned)g->cells[r][c]);
+			uint8_t cell = g->cells[r][c];
+			int color = cell & CELL_COLOR_MASK;
+			buf[pos++] = (char)((cell & CELL_PRISM_BIT) ? 'A' + color - 1 : '0' + color);
 		}
 	}
-	snprintf(buf + pos, sizeof(buf) - (size_t)pos, ";%d,%d,%d,%d,%d,%d", g->tray[0], g->tray[1], g->tray[2],
-			 g->prism_slot, g->streak, g->since_clear);
-	config_set_int("arcade", "blockmosaic_goal", g->goal);
-	config_set("arcade", "blockmosaic_state", buf);
-	config_set_int("arcade", "blockmosaic_score", arcade_shell_score(s));
-	config_set_int("arcade", "blockmosaic_saved", 1);
+	int written = snprintf(buf + pos, sizeof(buf) - pos, ",%d,%d,%d,%d,%d,%d,%d,%d,%lu",
+						   g->tray[0] + 1, g->tray[1] + 1, g->tray[2] + 1, g->prism_slot + 1,
+						   g->goal, g->streak, g->since_clear, arcade_shell_score(s), (unsigned long)g->rng);
+	bool complete = written >= 0 && (size_t)written < sizeof(buf) - pos;
+	config_set("arcade", "blockmosaic_state", complete ? buf : "");
+	config_set_int("arcade", "blockmosaic_saved", complete);
 	g->config_dirty = true;
 }
 
@@ -171,34 +180,47 @@ static void clear_mosaic_saved(mosaic_t *g) {
 
 static bool load_mosaic_state(mosaic_t *g, int *score_out) {
 	if (config_get_int("arcade", "blockmosaic_saved", 0) == 0) return false;
-	const char *st = config_get("arcade", "blockmosaic_state", "");
-	if (!st || strlen(st) < GRID * GRID * 2 + 6 || st[GRID * GRID * 2] != ';') return false;
+	const char *p = config_get("arcade", "blockmosaic_state", "");
+	// The legacy board alone took 128 characters. Any stored legacy value
+	// is missing part of the board and the entire tray.
+	if (strncmp(p, "v1:", 3) != 0) return false;
+	p += 3;
 
-	uint8_t loaded_cells[GRID][GRID];
 	for (int i = 0; i < GRID * GRID; i++) {
-		unsigned v = 0;
-		if (sscanf(st + i * 2, "%2X", &v) != 1) return false;
-		uint8_t col = (uint8_t)(v & CELL_COLOR_MASK);
-		if (col > LV_ARRAYLEN(colors)) return false;
-		loaded_cells[i / GRID][i % GRID] = (uint8_t)(col | (col ? (v & CELL_PRISM_BIT) : 0));
+		char digit = *p++;
+		if (digit >= '0' && digit <= '6') {
+			g->cells[i / GRID][i % GRID] = (uint8_t)(digit - '0');
+		} else if (digit >= 'A' && digit <= 'F') {
+			int color = digit - 'A' + 1;
+			g->cells[i / GRID][i % GRID] = (uint8_t)(color | CELL_PRISM_BIT);
+		} else {
+			return false;
+		}
 	}
-	int t0 = -1, t1 = -1, t2 = -1, pslot = -1, streak = 0, since = 0;
-	if (sscanf(st + GRID * GRID * 2 + 1, "%d,%d,%d,%d,%d,%d", &t0, &t1, &t2, &pslot, &streak, &since) != 6) {
-		return false;
+	// Zero represents an empty tray slot or an absent prism.
+	static const unsigned long limits[] = {
+		LV_ARRAYLEN(shapes), LV_ARRAYLEN(shapes), LV_ARRAYLEN(shapes), 3, 2,
+		INT_MAX, GRID * GRID, INT_MAX, UINT32_MAX,
+	};
+	unsigned long fields[LV_ARRAYLEN(limits)];
+	for (size_t i = 0; i < LV_ARRAYLEN(fields); i++) {
+		if (*p != ',' || p[1] < '0' || p[1] > '9') return false;
+		char *end;
+		errno = 0;
+		fields[i] = strtoul(p + 1, &end, 10);
+		if (errno == ERANGE || fields[i] > limits[i]) return false;
+		p = end;
 	}
-	int n_shapes = (int)LV_ARRAYLEN(shapes);
-	if (t0 < -1 || t0 >= n_shapes || t1 < -1 || t1 >= n_shapes || t2 < -1 || t2 >= n_shapes) return false;
-
-	memcpy(g->cells, loaded_cells, sizeof(g->cells));
-	g->tray[0] = t0;
-	g->tray[1] = t1;
-	g->tray[2] = t2;
-	g->prism_slot = (pslot >= -1 && pslot <= 2) ? pslot : -1;
-	g->goal = LV_CLAMP(0, config_get_int("arcade", "blockmosaic_goal", 0), 2);
-	g->streak = streak >= 0 ? streak : 0;
-	g->since_clear = since >= 0 ? since : 0;
+	if (*p || fields[8] == 0) return false;
+	for (int i = 0; i < 3; i++) g->tray[i] = (int)fields[i] - 1;
+	g->prism_slot = (int)fields[3] - 1;
+	if (g->prism_slot >= 0 && g->tray[g->prism_slot] < 0) return false;
+	g->goal = (int)fields[4];
+	g->streak = (int)fields[5];
+	g->since_clear = (int)fields[6];
+	g->rng = (uint32_t)fields[8];
 	if (!can_play(g)) return false;
-	if (score_out) *score_out = (int)config_get_int("arcade", "blockmosaic_score", 0);
+	if (score_out) *score_out = (int)fields[7];
 	return true;
 }
 
@@ -208,6 +230,74 @@ typedef struct {
 	int prism_blasts;
 	bool all_cleared, goal_met;
 } place_outcome_t;
+
+static int preview_clear_mask(const mosaic_t *g, int slot, int x, int y, bool to_clear[GRID][GRID]) {
+	memset(to_clear, 0, sizeof(bool) * GRID * GRID);
+	if (slot < 0 || slot >= 3) return 0;
+	int piece = g->tray[slot];
+	if (!fits(g, piece, x, y)) return 0;
+
+	uint8_t board[GRID][GRID];
+	memcpy(board, g->cells, sizeof(board));
+
+	const shape_t *shape = &shapes[piece];
+	int pr_r = -1, pr_c = -1;
+	if (slot == g->prism_slot) {
+		first_solid_cell(piece, &pr_r, &pr_c);
+	}
+	for (int r = 0; r < shape->h; r++) {
+		for (int c = 0; c < shape->w; c++) {
+			if (shape->row[r] & (1u << c)) {
+				uint8_t val = (uint8_t)color_index(piece);
+				if (r == pr_r && c == pr_c) val |= CELL_PRISM_BIT;
+				board[y + r][x + c] = val;
+			}
+		}
+	}
+
+	bool rows[GRID], cols[GRID], detonated[GRID][GRID] = {{false}};
+	for (int i = 0; i < GRID; i++) {
+		rows[i] = cols[i] = true;
+		for (int j = 0; j < GRID; j++) {
+			if (!(board[i][j] & CELL_COLOR_MASK)) rows[i] = false;
+			if (!(board[j][i] & CELL_COLOR_MASK)) cols[i] = false;
+		}
+	}
+	for (int r = 0; r < GRID; r++) {
+		for (int c = 0; c < GRID; c++) {
+			if (rows[r] || cols[c]) to_clear[r][c] = true;
+		}
+	}
+	if (slot == g->prism_slot && piece == 0) {
+		to_clear[y][x] = true;
+	}
+
+	bool chain_more = true;
+	while (chain_more) {
+		chain_more = false;
+		for (int r = 0; r < GRID; r++) {
+			for (int c = 0; c < GRID; c++) {
+				if (to_clear[r][c] && !detonated[r][c] && (board[r][c] & CELL_PRISM_BIT)) {
+					detonated[r][c] = true;
+					chain_more = true;
+					for (int nr = LV_MAX(0, r - 1); nr <= LV_MIN(GRID - 1, r + 1); nr++) {
+						for (int nc = LV_MAX(0, c - 1); nc <= LV_MIN(GRID - 1, c + 1); nc++) {
+							if (board[nr][nc] & CELL_COLOR_MASK) to_clear[nr][nc] = true;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	int count = 0;
+	for (int r = 0; r < GRID; r++) {
+		for (int c = 0; c < GRID; c++) {
+			if (to_clear[r][c]) count++;
+		}
+	}
+	return count;
+}
 
 static place_outcome_t place(mosaic_t *g, int slot, int x, int y, int cur_score) {
 	place_outcome_t out = {0};
@@ -378,9 +468,14 @@ static void start_fresh(arcade_shell_t *s, void *ctx) {
 	sync_sub_hud(s, g);
 }
 
+bool game_blockmosaic_has_saved(void) {
+	mosaic_t saved;
+	return load_mosaic_state(&saved, NULL);
+}
+
 static bool mosaic_has_saved(const void *ctx) {
 	(void)ctx;
-	return config_get_int("arcade", "blockmosaic_saved", 0) != 0;
+	return game_blockmosaic_has_saved();
 }
 
 static void mosaic_resume_saved(arcade_shell_t *s, void *ctx) {
@@ -401,6 +496,7 @@ static void cancel(arcade_shell_t *s, void *ctx) {
 	mosaic_t *g = ctx;
 	g->selected = -1;
 	g->snapping = false;
+	g->press = MOSAIC_RELEASED;
 	arcade_shell_mark_dirty(s);
 }
 
@@ -428,43 +524,105 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 	}
 }
 
-static void drag(arcade_shell_t *s, void *ctx, int x, int y) {
-	mosaic_t *g = ctx;
-	if (g->selected < 0) return;
-	x = x * 240 / arcade_shell_width(s);
-	y = y * 400 / arcade_shell_height(s);
-	if (x == g->finger_x && y == g->finger_y) return;
+static int tray_slot(int x, int y) {
+	if (x < 0 || x >= 240 || y < TRAY_Y - 5 || y > TRAY_Y + 66) return -1;
+	return x / 80;
+}
+
+static bool on_board(int x, int y) {
+	return x >= BOARD_X && x < BOARD_X + GRID * CELL && y >= BOARD_Y && y < BOARD_Y + GRID * CELL;
+}
+
+static bool update_preview(mosaic_t *g, int x, int y) {
+	if (g->press == MOSAIC_RELEASED || (x == g->finger_x && y == g->finger_y)) return false;
 	bool was_snapping = g->snapping;
 	int last_col = g->col, last_row = g->row;
 	g->finger_x = x;
 	g->finger_y = y;
 	const shape_t *shape = &shapes[g->tray[g->selected]];
-	int cy = y - CELL / 2;
-	g->snapping =
-		x >= BOARD_X - 4 && x <= BOARD_X + GRID * CELL + 4 && cy >= BOARD_Y - 4 && cy < BOARD_Y + GRID * CELL + 4;
+	// Lift a dragged piece above the finger. A direct board tap targets the touched cell.
+	int cy = y;
+	if (g->press == MOSAIC_FROM_TRAY) {
+		cy -= CELL / 2;
+		g->snapping = x >= BOARD_X - 4 && x <= BOARD_X + GRID * CELL + 4 &&
+					  cy >= BOARD_Y - 4 && cy < BOARD_Y + GRID * CELL + 4;
+	} else {
+		g->snapping = on_board(x, y);
+	}
 	g->col = LV_CLAMP(0, (x - BOARD_X - shape->w * CELL / 2 + CELL / 2) / CELL, GRID - shape->w);
 	g->row = LV_CLAMP(0, (cy - BOARD_Y - shape->h * CELL / 2 + CELL / 2) / CELL, GRID - shape->h);
-	if (was_snapping && g->snapping && last_col == g->col && last_row == g->row) return;
-	arcade_shell_mark_dirty(s);
+	return !(was_snapping && g->snapping && last_col == g->col && last_row == g->row);
+}
+
+static bool begin_placement(mosaic_t *g, int x, int y) {
+	if (g->animating) return false;
+	int slot = tray_slot(x, y);
+	if (slot >= 0 && g->tray[slot] >= 0) {
+		g->selected = slot;
+		g->press = MOSAIC_FROM_TRAY;
+	} else if (g->selected >= 0 && on_board(x, y)) {
+		g->press = MOSAIC_FROM_BOARD;
+	} else {
+		return false;
+	}
+	g->finger_x = -1;
+	update_preview(g, x, y);
+	return true;
+}
+
+static place_outcome_t finish_placement(mosaic_t *g, int x, int y, int score) {
+	place_outcome_t out = {0};
+	if (g->press == MOSAIC_RELEASED) return out;
+	update_preview(g, x, y);
+	if (g->snapping) out = place(g, g->selected, g->col, g->row, score);
+	bool keep_selection = g->press == MOSAIC_FROM_BOARD || tray_slot(x, y) == g->selected;
+	if (out.points || !keep_selection) g->selected = -1;
+	g->press = MOSAIC_RELEASED;
+	g->snapping = false;
+	return out;
+}
+
+// Progressive upward lift once a tray drag clears the tray rim, keeping the
+// floating shape and board snap target above the player's thumb on 3" glass
+// while reaching row 0 without running out of screen.
+static int lift_tray_drag_y(int y) {
+	const int tray_rim = TRAY_Y - 5;
+	if (y >= tray_rim) return y;
+	int above = tray_rim - y;
+	int lifted = y - LV_MIN(32, (above + 1) / 2);
+	if (y >= BOARD_Y - 4) {
+		int top_snap_y = BOARD_Y + CELL / 2 - 4;
+		if (lifted < top_snap_y) lifted = top_snap_y;
+	}
+	return lifted;
+}
+
+static void drag(arcade_shell_t *s, void *ctx, int x, int y) {
+	mosaic_t *g = ctx;
+	int lx = x * 240 / arcade_shell_width(s);
+	int ly = y * 400 / arcade_shell_height(s);
+	if (g->press == MOSAIC_FROM_TRAY) ly = lift_tray_drag_y(ly);
+	if (update_preview(g, lx, ly)) {
+		arcade_shell_mark_dirty(s);
+	}
 }
 
 static void touch(arcade_shell_t *s, void *ctx, bool down, int x, int y) {
 	mosaic_t *g = ctx;
+	x = x * 240 / arcade_shell_width(s);
+	y = y * 400 / arcade_shell_height(s);
 	if (down) {
-		int px = x * 240 / arcade_shell_width(s), py = y * 400 / arcade_shell_height(s);
-		int slot = LV_CLAMP(0, px / 80, 2);
-		if (g->animating || py < TRAY_Y - 5 || py > TRAY_Y + 66 || g->tray[slot] < 0) return;
-		g->selected = slot;
-		g->finger_x = -1;
-		arcade_sfx_play(ARCADE_SFX_TAP);
-		drag(s, ctx, x, y);
+		if (begin_placement(g, x, y)) {
+			if (g->press == MOSAIC_FROM_TRAY) arcade_sfx_play(ARCADE_SFX_TAP);
+			arcade_shell_mark_dirty(s);
+		}
 		return;
 	}
-	if (g->selected < 0) return;
-	drag(s, ctx, x, y);
+	if (g->press == MOSAIC_RELEASED) return;
+	if (g->press == MOSAIC_FROM_TRAY) y = lift_tray_drag_y(y);
 	int cur_score = arcade_shell_score(s);
-	place_outcome_t out = g->snapping ? place(g, g->selected, g->col, g->row, cur_score) : (place_outcome_t){0};
-	cancel(s, ctx);
+	place_outcome_t out = finish_placement(g, x, y, cur_score);
+	arcade_shell_mark_dirty(s);
 	if (!out.points) return;
 
 	if (out.all_cleared) {
@@ -506,8 +664,8 @@ static void touch(arcade_shell_t *s, void *ctx, bool down, int x, int y) {
 
 	if (!can_play(g)) {
 		clear_mosaic_saved(g);
-		config_save();
-		g->config_dirty = false;
+		// Written when the game-over card appears (arcade shell).
+		g->config_dirty = true;
 		arcade_shell_trigger_game_over(s, 260);
 	} else {
 		save_mosaic_state(s, g);
@@ -595,7 +753,7 @@ static void render(arcade_shell_t *s, void *ctx, bool full) {
 	for (int i = 0; i < 3; i++) {
 		int x = 5 + i * 79, piece = g->tray[i];
 		arcade_fb_fill_rrect(fb, x, TRAY_Y, 72, 60, 7, i == g->selected ? 0x3a92 : 0x1129);
-		if (piece >= 0 && i != g->selected) {
+		if (piece >= 0 && (i != g->selected || g->press != MOSAIC_FROM_TRAY)) {
 			const shape_t *shape = &shapes[piece];
 			draw_shape(fb, piece, x + (72 - shape->w * 10) / 2, TRAY_Y + (60 - shape->h * 10) / 2, 10,
 					   colors[color_index(piece) - 1], i == g->prism_slot);
@@ -606,20 +764,43 @@ static void render(arcade_shell_t *s, void *ctx, bool full) {
 		bool has_prism = (g->selected == g->prism_slot);
 		if (g->snapping) {
 			bool valid = fits(g, piece, g->col, g->row);
+			bool clear_preview[GRID][GRID];
+			int will_clear = valid ? preview_clear_mask(g, g->selected, g->col, g->row, clear_preview) : 0;
+			if (will_clear > 0) {
+				for (int r = 0; r < GRID; r++) {
+					for (int c = 0; c < GRID; c++) {
+						if (!clear_preview[r][c]) continue;
+						int cx = BOARD_X + c * CELL, cy = BOARD_Y + r * CELL;
+						arcade_fb_fill_rrect_alpha(fb, cx + 1, cy + 1, CELL - 3, CELL - 3, 4, 0xFFE6, 95);
+						arcade_fb_hline(fb, cx + 3, cx + CELL - 5, cy + 1, 0xFFE6, 235);
+						arcade_fb_hline(fb, cx + 3, cx + CELL - 5, cy + CELL - 3, 0xFFE6, 235);
+						arcade_fb_vline(fb, cx + 1, cy + 3, cy + CELL - 5, 0xFFE6, 235);
+						arcade_fb_vline(fb, cx + CELL - 3, cy + 3, cy + CELL - 5, 0xFFE6, 235);
+					}
+				}
+			}
 			uint16_t edge = valid ? 0xe7ff : 0xfb2e;
+			int pr = -1, pc = -1;
+			if (valid && has_prism) first_solid_cell(piece, &pr, &pc);
 			for (int r = 0; r < shapes[piece].h; r++) {
 				for (int c = 0; c < shapes[piece].w; c++) {
 					if (!(shapes[piece].row[r] & (1u << c))) continue;
 					int x = BOARD_X + (g->col+c)*CELL, y = BOARD_Y + (g->row+r)*CELL;
-					arcade_fb_fill_rrect_alpha(fb, x+1, y+1, CELL-3, CELL-3, 4, edge, 90);
+					if (!(will_clear > 0 && clear_preview[g->row + r][g->col + c])) {
+						arcade_fb_fill_rrect_alpha(fb, x+1, y+1, CELL-3, CELL-3, 4, edge, 90);
+					}
 					arcade_fb_hline(fb, x+3, x+CELL-5, y+1, edge, 255);
 					arcade_fb_hline(fb, x+3, x+CELL-5, y+CELL-3, edge, 255);
 					arcade_fb_vline(fb, x+1, y+3, y+CELL-5, edge, 255);
 					arcade_fb_vline(fb, x+CELL-3, y+3, y+CELL-5, edge, 255);
+					if (r == pr && c == pc) {
+						draw_prism_emblem(fb, x + (CELL - 2) / 2, y + (CELL - 2) / 2, 4);
+					}
 				}
 			}
-		} else {
-			draw_shape(fb, piece, g->finger_x - shapes[piece].w * 7, g->finger_y - shapes[piece].h * 7 - 12, 14,
+		} else if (g->press == MOSAIC_FROM_TRAY) {
+			int float_y = LV_MAX(6, g->finger_y - shapes[piece].h * 7 - 28);
+			draw_shape(fb, piece, g->finger_x - shapes[piece].w * 7, float_y, 14,
 					   colors[color_index(piece) - 1], has_prism);
 		}
 	}

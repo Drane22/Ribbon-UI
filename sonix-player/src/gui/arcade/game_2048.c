@@ -688,8 +688,8 @@ static void perform_move(g2048_ctx_t *ctx, g2048_dir_t dir) {
 		ctx->end_triggered = true;
 		refresh_undo_btn(ctx);
 		clear_2048_saved(ctx);
-		config_save();
-		ctx->config_dirty = false;
+		// Written when the game-over card appears (arcade shell).
+		ctx->config_dirty = true;
 		arcade_shell_set_end_heading(ctx->shell, NULL);
 		arcade_shell_set_end_summary(ctx->shell, NULL);
 		arcade_shell_set_end_continue(ctx->shell, NULL, NULL);

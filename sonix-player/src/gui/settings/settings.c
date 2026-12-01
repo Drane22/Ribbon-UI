@@ -65,6 +65,12 @@ static lv_obj_t *screensaver_switch;
 static lv_obj_t *screensaver_pills;
 static lv_obj_t *screensaver_album_pill;
 static lv_obj_t *screensaver_images_pill;
+static lv_obj_t *desk_clock_switch;
+
+static void desk_clock_toggle_cb(lv_event_t *e) {
+	(void)e;
+	screensaver_set_desk_clock_enabled(lv_obj_has_state(desk_clock_switch, LV_STATE_CHECKED));
+}
 static lv_obj_t *rotate_switch;
 
 static void doubletap_toggle_cb(lv_event_t *e) {
@@ -321,6 +327,17 @@ static void build_screen_page(gui_config_t *cfg) {
 	screensaver_images_pill =
 		settingsrow_pill(screensaver_pills, "screensaver_source_images", SCREENSAVER_SOURCE_IMAGES, screensaver_source_cb);
 	screensaver_refresh();
+
+	// The desk clock: with the cable in, the wake screen is a bedside clock
+	// with the sleeve and the transport, whether or not the screensaver is on.
+	settingsrow_toggle(container, "settings_desk_clock", &desk_clock_switch, desk_clock_toggle_cb);
+	lv_obj_set_state(desk_clock_switch, LV_STATE_CHECKED, screensaver_desk_clock_enabled());
+	lv_obj_t *desk_note = lv_label_create(container);
+	lv_label_set_long_mode(desk_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(desk_note, lv_pct(100));
+	lv_obj_add_style(desk_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(desk_note, &font_ui_22, 0);
+	lv_label_set_text(desk_note, tr("settings_desk_clock_note"));
 
 	// Upside down, for holding the player the other way up.
 	settingsrow_toggle(container, "settings_rotate_screen", &rotate_switch, rotate_toggle_cb);

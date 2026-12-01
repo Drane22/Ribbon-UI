@@ -2550,22 +2550,34 @@ void metadata_read(const char *filepath, song_metadata_t *out) {
 	clean_fields(out);
 }
 
-// Three adjacent previews at most. A playback cache hit must include every
+// Six adjacent previews at most. A playback cache hit must include every
 // tag, including ReplayGain. Sidecar-tagged streams and virtual CUE paths
 // stay on the ordinary reader since their metadata has another source.
+#define PREVIEW_SLOTS 6
+#define PREVIEW_FRESH_MS 4000u
+
 typedef struct {
 	char path[512];
 	struct stat file;
+	uint32_t cached_ms;
 	song_metadata_t meta;
 } preview_entry_t;
 
-static preview_entry_t previews[3];
+static preview_entry_t previews[PREVIEW_SLOTS];
 static unsigned preview_slot;
 static pthread_mutex_t preview_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static uint32_t preview_now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+}
+
 static bool preview_file(const char *path, struct stat *file) {
 	char sidecar[600];
-	if (strlen(path) >= sizeof(previews[0].path) || stat(path, file) != 0 || !S_ISREG(file->st_mode)) return false;
+	if (!path || !path[0] || strlen(path) >= sizeof(previews[0].path) || stat(path, file) != 0 ||
+		!S_ISREG(file->st_mode))
+		return false;
 	snprintf(sidecar, sizeof(sidecar), "%s.tags", path);
 	struct stat extra;
 	return stat(sidecar, &extra) != 0 && errno == ENOENT;
@@ -2585,9 +2597,24 @@ static bool same_preview_file(const struct stat *a, const struct stat *b) {
 static bool preview_lookup(const char *path, const struct stat *file, song_metadata_t *out) {
 	bool found = false;
 	pthread_mutex_lock(&preview_lock);
-	for (unsigned i = 0; i < 3; i++) {
-		if (!strcmp(previews[i].path, path) && same_preview_file(&previews[i].file, file)) {
-			*out = previews[i].meta;
+	for (unsigned i = 0; i < PREVIEW_SLOTS; i++) {
+		if (previews[i].path[0] && !strcmp(previews[i].path, path) && same_preview_file(&previews[i].file, file)) {
+			if (out) *out = previews[i].meta;
+			previews[i].cached_ms = preview_now_ms();
+			found = true;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&preview_lock);
+	return found;
+}
+
+bool metadata_preview_cached(const char *path) {
+	if (!path || !path[0]) return false;
+	bool found = false;
+	pthread_mutex_lock(&preview_lock);
+	for (unsigned i = 0; i < PREVIEW_SLOTS; i++) {
+		if (previews[i].path[0] && !strcmp(previews[i].path, path)) {
 			found = true;
 			break;
 		}
@@ -2602,16 +2629,42 @@ void metadata_read_for_preview(const char *path, song_metadata_t *out) {
 	if (cacheable && preview_lookup(path, &before, out)) return;
 	metadata_read(path, out);
 	if (!cacheable || !preview_file(path, &after) || !same_preview_file(&before, &after)) return;
+	uint32_t now = preview_now_ms();
 	pthread_mutex_lock(&preview_lock);
-	preview_entry_t *entry = &previews[preview_slot];
-	preview_slot = (preview_slot + 1) % 3;
+	preview_entry_t *entry = NULL;
+	for (unsigned i = 0; i < PREVIEW_SLOTS; i++) {
+		if (previews[i].path[0] && !strcmp(previews[i].path, path)) {
+			entry = &previews[i];
+			break;
+		}
+	}
+	if (!entry) {
+		entry = &previews[preview_slot];
+		preview_slot = (preview_slot + 1) % PREVIEW_SLOTS;
+	}
 	snprintf(entry->path, sizeof(entry->path), "%s", path);
 	entry->file = before;
+	entry->cached_ms = now;
 	entry->meta = *out;
 	pthread_mutex_unlock(&preview_lock);
 }
 
 void metadata_read_for_playback(const char *path, song_metadata_t *out) {
+	if (path && path[0]) {
+		uint32_t now = preview_now_ms();
+		bool fresh_hit = false;
+		pthread_mutex_lock(&preview_lock);
+		for (unsigned i = 0; i < PREVIEW_SLOTS; i++) {
+			if (previews[i].path[0] && !strcmp(previews[i].path, path) &&
+				(uint32_t)(now - previews[i].cached_ms) <= PREVIEW_FRESH_MS) {
+				*out = previews[i].meta;
+				fresh_hit = true;
+				break;
+			}
+		}
+		pthread_mutex_unlock(&preview_lock);
+		if (fresh_hit) return;
+	}
 	struct stat file;
 	if (!preview_file(path, &file) || !preview_lookup(path, &file, out)) metadata_read(path, out);
 }

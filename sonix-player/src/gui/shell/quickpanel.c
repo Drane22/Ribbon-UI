@@ -96,6 +96,7 @@ static lv_obj_t *sleep_audiobook_btn;
 static lv_obj_t *sleep_podcast_btn;
 static lv_obj_t *wifi_transfer_btn;
 static lv_obj_t *gapless_btn;
+static lv_obj_t *bitperfect_btn;
 
 // ---------------------------------------------------------------------------
 // Which buttons the panel carries, and where
@@ -130,6 +131,7 @@ static const char *const button_key[QP_BTN_COUNT] = {
 	[QP_BTN_SLEEP_PODCAST] = "sleep_podcast",
 	[QP_BTN_WIFI_TRANSFER] = "wifi_transfer",
 	[QP_BTN_GAPLESS] = "gapless",
+	[QP_BTN_BITPERFECT] = "bit_perfect",
 };
 
 static const char *const button_tag[QP_BTN_COUNT] = {
@@ -149,6 +151,7 @@ static const char *const button_tag[QP_BTN_COUNT] = {
 	[QP_BTN_SLEEP_PODCAST] = "quickpanel_sleep_podcast",
 	[QP_BTN_WIFI_TRANSFER] = "wifitransfer_title",
 	[QP_BTN_GAPLESS] = "musicsettings_gapless_playback",
+	[QP_BTN_BITPERFECT] = "quickpanel_bit_perfect",
 };
 
 static uint8_t slots[QP_SLOT_COUNT];  // the grid, QP_BTN_NONE where it is empty
@@ -1090,11 +1093,12 @@ static void order_load(void) {
 		}
 		// Crossfade, which the migration below is taking out on purpose, and the
 		// buttons that arrive into a panel already holding eight: DLNA, the three
-		// sleep timers, Wi-Fi transfer and gapless. Appending them would change a
+		// sleep timers, Wi-Fi transfer, gapless and bit-perfect. Appending them would change a
 		// panel nobody asked to change, so they wait among the unused ones, where
 		// the settings page shows them.
 		bool waits = i == QP_BTN_DLNA || i == QP_BTN_SLEEP_MUSIC || i == QP_BTN_SLEEP_AUDIOBOOK ||
-					 i == QP_BTN_SLEEP_PODCAST || i == QP_BTN_WIFI_TRANSFER || i == QP_BTN_GAPLESS;
+					 i == QP_BTN_SLEEP_PODCAST || i == QP_BTN_WIFI_TRANSFER || i == QP_BTN_GAPLESS ||
+					 i == QP_BTN_BITPERFECT;
 		if ((saved_version < 2 && i == QP_BTN_FADE) || waits) {
 			hidden[hidden_n++] = (uint8_t)i;
 		} else {
@@ -1213,6 +1217,8 @@ static lv_obj_t *button_widget(quickpanel_button_t which) {
 		return wifi_transfer_btn;
 	case QP_BTN_GAPLESS:
 		return gapless_btn;
+	case QP_BTN_BITPERFECT:
+		return bitperfect_btn;
 	default:
 		return NULL;
 	}
@@ -1427,6 +1433,8 @@ const lv_image_dsc_t *quickpanel_button_icon(quickpanel_button_t button) {
 		return &icon_wifi_transfer_quick;
 	case QP_BTN_GAPLESS:
 		return &icon_gapless_on_quick;
+	case QP_BTN_BITPERFECT:
+		return &icon_bitperfect_quick;
 	default:
 		return &icon_wifi;
 	}
@@ -1544,6 +1552,7 @@ static void refresh_audio_buttons(void) {
 		}
 	}
 	quick_button_set_on(gapless_btn, gapless);
+	quick_button_set_on(bitperfect_btn, audio_get_bit_perfect());
 }
 
 // After a button has switched something: the circles repaint, and the page
@@ -1907,6 +1916,24 @@ static void gapless_page_cb(lv_event_t *e) {
 	open_page(musicsettings_fade_screen());
 }
 
+// Bit-perfect, the switch at the foot of Settings > Music: a tap flips it --
+// holding the effects off and putting them back exactly as that switch does --
+// and a hold opens that page.
+static void bitperfect_clicked_cb(lv_event_t *e) {
+	(void)e;
+	if (long_press_consumed) {
+		long_press_consumed = false;
+		return;
+	}
+	musicsettings_set_bit_perfect(!audio_get_bit_perfect());
+	toggled();
+}
+
+static void bitperfect_page_cb(lv_event_t *e) {
+	(void)e;
+	open_page(musicsettings_screen);
+}
+
 static void gain_clicked_cb(lv_event_t *e) {
 	(void)e;
 	if (long_press_consumed) {
@@ -2172,6 +2199,10 @@ void quickpanel_init(gui_config_t *cfg) {
 	gapless_btn = make_quick_button(row, QP_BTN_GAPLESS);
 	lv_obj_add_event_cb(gapless_btn, gapless_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(gapless_btn, gapless_page_cb, LV_EVENT_LONG_PRESSED, NULL);
+
+	bitperfect_btn = make_quick_button(row, QP_BTN_BITPERFECT);
+	lv_obj_add_event_cb(bitperfect_btn, bitperfect_clicked_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_add_event_cb(bitperfect_btn, bitperfect_page_cb, LV_EVENT_LONG_PRESSED, NULL);
 
 	bright_row = lv_obj_create(controls_card);
 	lv_obj_set_size(bright_row, lv_pct(100), BRIGHT_ROW_H);

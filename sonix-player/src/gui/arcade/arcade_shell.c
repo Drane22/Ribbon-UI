@@ -1,5 +1,8 @@
 #include "arcade_shell.h"
+#include "arcade_scene.h"
 #include "game_word.h"
+#include "game_relicgrid.h"
+#include "game_ribbondrop.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +35,13 @@ static const medal_spec_t MEDAL_SPECS[] = {
 	{"prism", {8, 20, 40}},
 	{"2048", {2500, 8000, 20000}},
 	{"word", {200, 400, 500}},
+	{"relicgrid", {120, 320, 700}},
+	{"relicgrid_daily", {120, 320, 700}},
+	// Random drops alone score 2.3k-5.6k (tests/ribbondrop_physics.c probes),
+	// so the plan's 600/1800/4000 would give gold for no skill.
+	{"ribbondrop", {3000, 6000, 10000}},
+	{"ribbondrop_daily", {3000, 6000, 10000}},
+	{"flappybird", {10, 20, 30}},
 };
 
 struct arcade_shell {
@@ -79,6 +89,12 @@ struct arcade_shell {
 	lv_obj_t *title_best_label;
 	lv_obj_t *title_play_btn;
 	lv_obj_t *title_play_lbl;
+	// Beside Play when there is a saved run: Play reads "Resume" and this
+	// starts over. Hidden otherwise, and Play takes the whole row.
+	lv_obj_t *title_btn_row;
+	lv_obj_t *title_new_btn;
+	lv_obj_t *title_new_lbl;
+	bool title_resumes;
 	lv_obj_t *title_exit_btn;
 	lv_obj_t *title_exit_lbl;
 
@@ -216,6 +232,15 @@ bool arcade_game_has_saved_run(const char *game_id) {
 	if (strcmp(game_id, "word") == 0) {
 		return game_word_has_saved();
 	}
+	if (strcmp(game_id, "blockmosaic") == 0) {
+		return game_blockmosaic_has_saved();
+	}
+	if (strcmp(game_id, "relicgrid") == 0) {
+		return game_relicgrid_has_saved();
+	}
+	if (strcmp(game_id, "ribbondrop") == 0) {
+		return game_ribbondrop_has_saved();
+	}
 	char key[64];
 	snprintf(key, sizeof(key), "%s_saved", game_id);
 	return config_get_int("arcade", key, 0) != 0;
@@ -237,21 +262,32 @@ int arcade_shell_read_best(const char *game_id) {
 	if (!game_id || !game_id[0]) {
 		return 0;
 	}
+	// Flappy Bird predates the arcade and keeps its best in a section of its own.
+	if (strcmp(game_id, "flappybird") == 0) {
+		long v = config_get_int("flappybird", "best", 0);
+		return v > 0 ? (int)v : 0;
+	}
 	char key[64];
 	best_key(game_id, key, sizeof(key));
 	long v = config_get_int("arcade", key, 0);
 	return v > 0 ? (int)v : 0;
 }
 
+// Called only at transitions (the game-over card appearing, a mode switch,
+// leaving), where a file write cannot be seen. Also writes out whatever else a
+// game left dirty -- a cleared checkpoint at the moment of a crash -- so games
+// never have to save mid-animation. config_save() is free when nothing changed.
 static void save_best_if_dirty(arcade_shell_t *s) {
-	if (!s || !s->best_dirty) {
+	if (!s) {
 		return;
 	}
-	char key[64];
-	best_key(s->score_id, key, sizeof(key));
-	config_set_int("arcade", key, s->best);
+	if (s->best_dirty) {
+		char key[64];
+		best_key(s->score_id, key, sizeof(key));
+		config_set_int("arcade", key, s->best);
+		s->best_dirty = false;
+	}
 	config_save();
-	s->best_dirty = false;
 }
 
 static void paint_medal_pips(lv_obj_t *pips[3], arcade_medal_t earned, const theme_palette_t *pal) {
@@ -474,6 +510,7 @@ static void apply_shell_theme(arcade_shell_t *s) {
 	lv_obj_set_style_border_color(s->title_best_pill, pal->border, 0);
 	lv_obj_set_style_text_color(s->title_best_label, ink_acc, 0);
 	style_primary_btn(s->title_play_btn, s->title_play_lbl, pal);
+	style_secondary_btn(s->title_new_btn, s->title_new_lbl, pal);
 	style_ghost_btn(s->title_exit_btn, s->title_exit_lbl, pal);
 
 	// Pause overlay
@@ -555,6 +592,7 @@ static void set_state_ui(arcade_shell_t *s, arcade_state_t st) {
 		s->ops.on_cancel(s, s->ctx);
 	}
 	s->state = st;
+	if (st == ARCADE_ST_PAUSED) arcade_sfx_quiet();
 	if (s->active && s->ops.music_reactive)
 		audio_enable_music_envelope(st == ARCADE_ST_TITLE || st == ARCADE_ST_PLAYING);
 	if (active_tick_shell == s && (st == ARCADE_ST_TITLE || st == ARCADE_ST_PLAYING)) {
@@ -612,6 +650,22 @@ static void begin_run(arcade_shell_t *s, bool resume) {
 }
 
 static void start_new_run(arcade_shell_t *s) { begin_run(s, false); }
+
+static void refresh_title_buttons(arcade_shell_t *s);
+
+// Switches the best/medal track a title-card mode pill selects, without
+// starting a run: Play / New Game then start in that mode. Also re-asks the
+// game whether there is a run to resume, since that differs between modes.
+void arcade_shell_set_score_id(arcade_shell_t *s, const char *score_id) {
+	if (!s || !score_id) {
+		return;
+	}
+	save_best_if_dirty(s);
+	s->score_id = score_id;
+	s->best = arcade_shell_read_best(score_id);
+	refresh_labels_text(s);
+	refresh_title_buttons(s);
+}
 
 void arcade_shell_switch_mode(arcade_shell_t *s, const char *score_id, bool resume) {
 	save_best_if_dirty(s);
@@ -679,6 +733,29 @@ static void play_btn_cb(lv_event_t *e) {
 	arcade_shell_t *s = (arcade_shell_t *)lv_event_get_user_data(e);
 	if (s) {
 		start_new_run(s);
+	}
+}
+
+// The title card's primary button: Resume when it was opened on a saved run,
+// Play otherwise. (The pause and game-over cards keep play_btn_cb: restarting
+// from there is always a new run.)
+static void title_play_btn_cb(lv_event_t *e) {
+	arcade_shell_t *s = (arcade_shell_t *)lv_event_get_user_data(e);
+	if (s) {
+		begin_run(s, s->title_resumes);
+	}
+}
+
+// Shows Resume + New Game when the game has a run to go back to. The title
+// card -- and with it the mode pills in title_extra -- is always shown on
+// open, so a saved run no longer locks the player out of switching modes.
+static void refresh_title_buttons(arcade_shell_t *s) {
+	s->title_resumes = s->ops.has_saved_run && s->ops.on_resume_saved && s->ops.has_saved_run(s->ctx);
+	if (s->title_play_lbl) {
+		lv_label_set_text(s->title_play_lbl, tr(s->title_resumes ? "arcade_resume" : "arcade_play"));
+	}
+	if (s->title_new_btn) {
+		lv_obj_set_hidden(s->title_new_btn, !s->title_resumes);
 	}
 }
 
@@ -1152,8 +1229,19 @@ arcade_shell_t *arcade_shell_create(gui_config_t *cfg, const arcade_game_ops_t *
 	s->title_best_label = lv_label_create(s->title_best_pill);
 	lv_obj_set_style_text_font(s->title_best_label, &font_ui_16, 0);
 
-	s->title_play_btn =
-		make_button(s->title_card, 52, 26, &font_ui_20_bold, "arcade_play", play_btn_cb, s, &s->title_play_lbl);
+	s->title_btn_row = lv_obj_create(s->title_card);
+	lv_obj_remove_style_all(s->title_btn_row);
+	lv_obj_set_size(s->title_btn_row, lv_pct(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(s->title_btn_row, LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_column(s->title_btn_row, 10, 0);
+	lv_obj_set_scrollable(s->title_btn_row, false);
+	s->title_new_btn =
+		make_button(s->title_btn_row, 52, 26, &font_ui_18, "arcade_new_game", play_btn_cb, s, &s->title_new_lbl);
+	lv_obj_set_flex_grow(s->title_new_btn, 1);
+	lv_obj_set_hidden(s->title_new_btn, true);
+	s->title_play_btn = make_button(s->title_btn_row, 52, 26, &font_ui_20_bold, "arcade_play", title_play_btn_cb, s,
+									&s->title_play_lbl);
+	lv_obj_set_flex_grow(s->title_play_btn, 1);
 	s->title_exit_btn =
 		make_button(s->title_card, 40, 20, &font_ui_16, "arcade_exit", exit_btn_cb, s, &s->title_exit_lbl);
 
@@ -1314,7 +1402,8 @@ static void refresh_static_tr(arcade_shell_t *s) {
 	if (s->title_label) lv_label_set_text(s->title_label, tr(s->ops.title_tag));
 	if (s->title_sub) lv_label_set_text(s->title_sub, tr(s->ops.subtitle_tag));
 	if (s->title_hint) lv_label_set_text(s->title_hint, tr(s->ops.hint_tag));
-	if (s->title_play_lbl) lv_label_set_text(s->title_play_lbl, tr("arcade_play"));
+	if (s->title_new_lbl) lv_label_set_text(s->title_new_lbl, tr("arcade_new_game"));
+	refresh_title_buttons(s);
 	if (s->title_exit_lbl) lv_label_set_text(s->title_exit_lbl, tr("arcade_exit"));
 	if (s->pause_heading) lv_label_set_text(s->pause_heading, tr("arcade_paused"));
 	if (s->pause_resume_lbl) lv_label_set_text(s->pause_resume_lbl, tr("arcade_resume"));
@@ -1355,8 +1444,8 @@ void arcade_shell_open(arcade_shell_t *s) {
 	refresh_static_tr(s);
 	apply_shell_theme(s);
 
-	bool auto_resume = s->ops.has_saved_run && s->ops.on_resume_saved && s->ops.has_saved_run(s->ctx);
-	if (auto_resume) {
+	bool saved = s->ops.has_saved_run && s->ops.on_resume_saved && s->ops.has_saved_run(s->ctx);
+	if (saved && s->ops.resume_direct) {
 		set_state_ui(s, ARCADE_ST_PLAYING);
 		if (s->ops.on_enter) {
 			s->ops.on_enter(s, s->ctx);
@@ -1367,6 +1456,7 @@ void arcade_shell_open(arcade_shell_t *s) {
 		if (s->ops.on_enter) {
 			s->ops.on_enter(s, s->ctx);
 		}
+		refresh_title_buttons(s);
 	}
 
 	if (s->ops.on_render) {

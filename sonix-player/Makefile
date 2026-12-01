@@ -262,19 +262,87 @@ $(STREAMKEYS_KEY_H): FORCE
 		else echo "streamkeys: no $(STREAMKEYS_KEY), this build reads only a plain streaming-keys.ini"; fi; fi
 build_host/system/streaming/streamkeys.o build_target/system/streaming/streamkeys.o: $(STREAMKEYS_KEY_H)
 
-.PHONY: test-arcade-contacts test-nowplaying
-test-arcade-contacts:
+# The boot-logo JPEGs, frame 0 of the start-up mark (tools/make_boot_logos.py).
+# Run after changing src/gui/shell/bootmark.c; the JPEGs are checked in.
+.PHONY: boot-logos
+boot-logos:
+	@mkdir -p build_host/tools
+	python3 tools/make_boot_logos.py labels
+	$(CC) -O2 -Wall -I. tools/bootlogo_frames.c src/gui/shell/bootmark.c src/gui/shell/bootmark_labels.c -lm \
+		-o build_host/tools/bootlogo_frames
+	python3 tools/make_boot_logos.py jpegs build_host/tools/bootlogo_frames
+
+.PHONY: test-arcade-contacts test-nowplaying test-listening-stats test-ribbon test-smart-mix test-os-features test-bootmark
+test-ribbon: $(HOST_BIN)
+	python3 tests/ribbon_appearance.py
+
+test-listening-stats: build_host/system/db/sqlite3_impl.o
+	@mkdir -p build_host/tests
+	$(CC) -O2 -Wall -D_FILE_OFFSET_BITS=64 -I. -Ilvgl -DLV_CONF_INCLUDE_SIMPLE=1 \
+		-ffunction-sections -fdata-sections \
+		tests/listening_stats_tests.c \
+		src/system/library/listeningstats.c \
+		src/system/library/library.c \
+		src/system/core/config.c \
+		src/system/core/utils.c \
+		src/system/core/logging.c \
+		build_host/system/db/sqlite3_impl.o \
+		-Wl,--gc-sections -lpthread -lm -ldl -o build_host/tests/listening_stats_tests
+	./build_host/tests/listening_stats_tests
+
+test-smart-mix: build_host/system/db/sqlite3_impl.o
+	@mkdir -p build_host/tests
+	$(CC) -O2 -Wall -D_FILE_OFFSET_BITS=64 -I. -Ilvgl -DLV_CONF_INCLUDE_SIMPLE=1 \
+		-ffunction-sections -fdata-sections \
+		tests/smart_mix_tests.c \
+		src/system/library/cue.c \
+		src/system/library/library.c \
+		src/system/core/config.c \
+		src/system/core/utils.c \
+		src/system/core/logging.c \
+		build_host/system/db/sqlite3_impl.o \
+		-Wl,--gc-sections -lpthread -lm -ldl -o build_host/tests/smart_mix_tests
+	./build_host/tests/smart_mix_tests
+
+test-os-features:
+	@mkdir -p build_host/tests
+	$(CC) -O2 -Wall -D_GNU_SOURCE -I. -Ilvgl -DLV_CONF_INCLUDE_SIMPLE=1 \
+		-ffunction-sections -fdata-sections \
+		tests/os_features_tests.c \
+		src/system/audio/soundprofile.c \
+		src/system/playback/sleeptimer.c \
+		src/system/core/config.c \
+		-Wl,--gc-sections -lm -o build_host/tests/os_features_tests
+	./build_host/tests/os_features_tests
+
+test-bootmark:
+	@mkdir -p build_host/tests
+	$(CC) -O2 -Wall -I. tests/bootmark_tests.c src/gui/shell/bootmark.c src/gui/shell/bootmark_labels.c \
+		src/system/device/bootprogress.c src/system/core/config.c -lm -o build_host/tests/bootmark_tests
+	./build_host/tests/bootmark_tests
+
+ARCADE_TESTS := arcade_contacts mosaic_gestures mosaic_save breakwater_serve relicgrid_rules ribbondrop_physics
+.PHONY: $(addprefix test-,$(ARCADE_TESTS))
+test-arcade-contacts: $(addprefix test-,$(ARCADE_TESTS))
+
+test-mosaic_save: ARCADE_TEST_EXTRA := src/system/core/config.c
+test-arcade_contacts: ARCADE_TEST_EXTRA := src/system/core/config.c
+test-relicgrid_rules: ARCADE_TEST_EXTRA := src/system/core/config.c
+test-ribbondrop_physics: ARCADE_TEST_EXTRA := src/system/core/config.c src/gui/arcade/arcade_scene.c
+test-breakwater_serve: ARCADE_TEST_EXTRA := src/system/core/config.c
+$(addprefix test-,$(ARCADE_TESTS)): test-%:
 	@mkdir -p build_host/tests
 	$(CC) -O2 -I. -Ilvgl -DLV_CONF_INCLUDE_SIMPLE=1 -ffunction-sections -fdata-sections \
-		tests/arcade_contacts.c src/gui/arcade/arcade_fb.c lvgl/src/misc/lv_color.c \
-		-Wl,--gc-sections -lm -o build_host/tests/arcade_contacts
-	./build_host/tests/arcade_contacts
+		tests/$*.c src/gui/arcade/arcade_fb.c lvgl/src/misc/lv_color.c $(ARCADE_TEST_EXTRA) \
+		-Wl,--gc-sections -lm -o build_host/tests/$*
+	./build_host/tests/$*
 
 test-nowplaying:
 	@mkdir -p build_host/tests
 	$(CC) -O2 -Wall -I. -Ilvgl -DLV_CONF_INCLUDE_SIMPLE=1 -ffunction-sections -fdata-sections \
 		tests/ambient_nowplaying_tests.c \
 		src/gui/nowplaying/ambient_palette.c \
+		src/gui/shell/theme.c \
 		src/system/library/lyrics.c \
 		src/system/playback/playlist.c \
 		lvgl/src/misc/lv_color.c \

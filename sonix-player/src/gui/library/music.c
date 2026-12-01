@@ -7,6 +7,7 @@
 
 #include "src/gui/library/browser.h"
 #include "src/gui/library/libraryscan.h"
+#include "src/gui/library/listeningstats_page.h"
 #include "src/gui/nowplaying/coverflow.h"
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/gui.h"
@@ -40,6 +41,7 @@ static void open_favourites(void) {
 static void open_most_played(void) {
 	medialist_open(tr("music_most_played"), LIBRARY_LIST_MOST_PLAYED, LIBRARY_FILTER_NONE, NULL);
 }
+static void open_listening_stats(void) { listeningstats_page_open(); }
 static void open_browse(void) { switch_screen(browser_screen); }
 static void open_playlists(void) { playlistpage_open(); }
 
@@ -71,6 +73,8 @@ static const struct {
 	[MUSIC_TILE_FAVOURITES] = {"favourites", {"favourites", &icon_menu_favourites, NULL, open_favourites}},
 	[MUSIC_TILE_MOST_PLAYED] = {"most_played",
 								{"music_most_played", &icon_menu_most_played, NULL, open_most_played}},
+	[MUSIC_TILE_LISTENING_STATS] = {"listening_stats",
+									{"music_listening_stats", &icon_menu_listening_stats, NULL, open_listening_stats}},
 	[MUSIC_TILE_PLAYLISTS] = {"playlists", {"playlists", &icon_menu_playlist, NULL, open_playlists}},
 	[MUSIC_TILE_BROWSE] = {"browse", {"music_browse", &icon_menu_explorer, NULL, open_browse}},
 };
@@ -141,7 +145,7 @@ static void order_load(void) {
 }
 
 static void save_list(const char *key, const music_tile_t *list, int n) {
-	char text[160] = "";
+	char text[224] = "";
 	size_t used = 0;
 	for (int i = 0; i < n; i++) {
 		int wrote = snprintf(text + used, sizeof(text) - used, "%s%s", i ? "," : "", TILES[list[i]].id);

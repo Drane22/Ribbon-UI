@@ -19,5 +19,8 @@ void flappybird_init(gui_config_t *cfg);
 // Loads the artwork and opens the game on its title screen. When a file is
 // missing or unreadable it says so in a pop-up and stays where it is.
 void flappybird_open(void);
+// The panel is going dark: a run in flight freezes until the next tap, as it
+// does after a stall. True when it did.
+bool flappybird_pause_for_screen_off(void);
 
 #endif /* GUI_FLAPPYBIRD_H */

@@ -14,6 +14,10 @@ void scene_orb(arcade_fb_t *fb, int x, int y, int radius, uint16_t color);
 void scene_stars(arcade_fb_t *fb, int height);
 void game_towerblast_open(gui_config_t *cfg);
 void game_blockmosaic_open(gui_config_t *cfg);
+bool game_blockmosaic_has_saved(void);
+bool game_towerblast_has_saved(void);
+bool game_breakwater_has_saved(void);
 void game_breakwater_open(gui_config_t *cfg);
+bool game_breakwater_has_saved(void);
 
 #endif

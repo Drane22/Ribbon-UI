@@ -22,6 +22,9 @@ typedef struct {
 	uint32_t tone;		 // cover_page_tone() at COVER_PAGE_LIGHT_FROM: the sleeve's colour,
 	int16_t tone_luma;	 // its brightness as a whole,
 	bool tone_light;	 // and whether a page in it is a light one
+	bool has_focal_tone; // cover_page_tone() at light_from = 0: Now Playing focal accent
+	uint32_t focal_tone;
+	int16_t focal_luma;
 } cover_image_t;
 
 // How bright a sleeve has to be for a page in its colour to be a light one,
@@ -177,10 +180,20 @@ bool cover_load_shared(const char *filepath, int player_w, int player_h, int siz
 // (COVER_FIT_PLAYER) and colour metadata. Loader thread only.
 bool cover_load_carousel(const char *filepath, int player_w, int player_h, int preview_box, cover_image_t *out);
 
+// Same as cover_load_carousel(), additionally keeping the full player_w x
+// player_h hero cover in *hero_out so promoting an adjacent track to centre
+// needs zero re-decode and zero frame delay. Loader thread only.
+bool cover_load_carousel_pair(const char *filepath, int player_w, int player_h, int preview_box,
+							  cover_image_t *peek_out, cover_image_t *hero_out);
+
 // A copy of `src` scaled to fill a square of `size`, with its colour kept. For
 // a picture already on screen that another page wants smaller, on the spot:
 // a scale, no decode.
 bool cover_scaled_copy(const cover_image_t *src, int size, cover_image_t *out);
+
+// Aspect-preserving (COVER_FIT_PLAYER) scaled copy of `src` into box_w x box_h,
+// keeping all attached tone metadata.
+bool cover_scaled_copy_player(const cover_image_t *src, int box_w, int box_h, cover_image_t *out);
 
 // The id cover_source_id() keeps for `filepath`, when it keeps one: from the
 // table only, nothing is read. False for a track not seen yet.

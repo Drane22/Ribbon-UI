@@ -1,6 +1,7 @@
 #include "alsa-controls.h"
 
 #include "src/system/audio/audio.h"
+#include "src/system/audio/soundprofile.h"
 #include "src/system/bluetooth/bluetooth.h"
 #include "src/system/core/config.h"
 #include "src/system/audio/swvolume.h"
@@ -1037,6 +1038,7 @@ void volume_profile_set_output(volume_output_t out) {
 	}
 	printf("volume: %s -> %s, %d%%\n", PROFILE_NAMES[leaving], PROFILE_NAMES[out], wanted);
 	set_volume_percent(wanted);
+	soundprofile_switch_output(leaving, out);
 	volume_profile_persist();
 }
 

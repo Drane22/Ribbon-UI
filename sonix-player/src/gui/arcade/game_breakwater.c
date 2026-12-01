@@ -1,8 +1,11 @@
 #include "arcade_scene.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/theme.h"
+#include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +18,8 @@
 #define MAX_BALLS 3
 #define MAX_DROPS 3
 #define MAX_LIVES 5
+#define BALL_LEFT 12.0f
+#define BALL_RIGHT 228.0f
 
 typedef enum {
 	BRICK_NONE = 0,
@@ -50,7 +55,13 @@ typedef struct {
 	uint8_t stage_order[8];
 	float paddle, target;
 	float wide_t, pierce_t, time_s;
-	bool served, lost;
+	bool served, lost, aiming_serve;
+	bool config_dirty;
+	float serve_start_x;
+	// Wave checkpoint: the RNG as the current wave was racked and the score it
+	// opened with. Re-racking from these rebuilds the identical reef.
+	uint32_t wave_rng;
+	int wave_score;
 	arcade_particles_t sparks;
 	uint32_t rng;
 } breaker_t;
@@ -159,11 +170,13 @@ static void sync_hud(arcade_shell_t *s, const breaker_t *b) {
 static void park_single_ball(breaker_t *b) {
 	memset(b->balls, 0, sizeof(b->balls));
 	b->served = false;
+	b->aiming_serve = false;
 	b->chain = 0;
 	b->balls[0] = (bw_ball_t){.x = b->paddle, .y = PADDLE_Y - 9.0f, .active = true};
 }
 
 static void rack(breaker_t *b) {
+	b->wave_rng = b->rng;
 	b->remaining = 0;
 	memset(b->bricks, 0, sizeof(b->bricks));
 	memset(b->drops, 0, sizeof(b->drops));
@@ -204,6 +217,75 @@ static void rack(breaker_t *b) {
 	park_single_ball(b);
 }
 
+// Wave checkpoint, one config value well under the 127-char limit:
+//   breakwater_run "v1:wave,lives,score,rng,order"   e.g. "v1:9,2,4410,3141592653,30127564"
+// A resumed run re-racks the wave it was on from its saved RNG, with the score
+// it opened with and the lives left when the player stepped away.
+static bool format_checkpoint(const breaker_t *b, char *buf, size_t len) {
+	char order[9];
+	for (int i = 0; i < 8; i++) order[i] = (char)('0' + b->stage_order[i]);
+	order[8] = '\0';
+	int n = snprintf(buf, len, "v1:%d,%d,%d,%lu,%s", b->wave, b->lives, b->wave_score, (unsigned long)b->wave_rng,
+					 order);
+	return n > 0 && (size_t)n < len;
+}
+
+static bool parse_checkpoint(const char *p, breaker_t *b) {
+	int wave, lives, score, used = -1;
+	unsigned long rng;
+	char order[9];
+	if (!p || strncmp(p, "v1:", 3) != 0) return false;
+	if (sscanf(p + 3, "%d,%d,%d,%lu,%8[0-7]%n", &wave, &lives, &score, &rng, order, &used) != 5 || used < 0 ||
+		p[3 + used] != '\0') {
+		return false;
+	}
+	if (wave < 1 || wave > 100000 || lives < 1 || lives > MAX_LIVES || score < 0 || rng == 0 || rng > UINT32_MAX ||
+		strlen(order) != 8) {
+		return false;
+	}
+	bool seen[8] = {false};
+	for (int i = 0; i < 8; i++) {
+		int v = order[i] - '0';
+		if (seen[v]) return false; // must be a permutation of the eight reefs
+		seen[v] = true;
+		b->stage_order[i] = (uint8_t)v;
+	}
+	b->wave = wave;
+	b->lives = lives;
+	b->wave_score = score;
+	b->rng = (uint32_t)rng;
+	return true;
+}
+
+static void write_checkpoint(breaker_t *b) {
+	char buf[64];
+	bool ok = b->wave >= 1 && !b->lost && format_checkpoint(b, buf, sizeof(buf));
+	config_set("arcade", "breakwater_run", ok ? buf : "");
+	config_set_int("arcade", "breakwater_saved", ok ? 1 : 0);
+	b->config_dirty = true;
+}
+
+static void clear_checkpoint(breaker_t *b) {
+	if (config_get_int("arcade", "breakwater_saved", 0) != 0 || config_get("arcade", "breakwater_run", "")[0]) {
+		config_set("arcade", "breakwater_run", "");
+		config_set_int("arcade", "breakwater_saved", 0);
+		b->config_dirty = true;
+	}
+}
+
+bool game_breakwater_has_saved(void) {
+	breaker_t probe = {0};
+	return config_get_int("arcade", "breakwater_saved", 0) != 0 &&
+		   parse_checkpoint(config_get("arcade", "breakwater_run", ""), &probe);
+}
+
+static bool has_saved(const void *ctx) {
+	(void)ctx;
+	return game_breakwater_has_saved();
+}
+
+static void cancel_serve(arcade_shell_t *s, void *ctx);
+
 static void enter_attract(arcade_shell_t *s, void *ctx) {
 	(void)s;
 	breaker_t *b = ctx;
@@ -216,41 +298,100 @@ static void start_run(arcade_shell_t *s, void *ctx) {
 	breaker_t *b = ctx;
 	*b = (breaker_t){.paddle = 120.0f, .target = 120.0f, .lives = 3, .rng = arcade_rng_seed()};
 	arcade_particles_clear(&b->sparks);
+	clear_checkpoint(b);
 	rack(b);
 	sync_hud(s, b);
 }
 
-static void serve(breaker_t *b) {
+static void resume_run(arcade_shell_t *s, void *ctx) {
+	breaker_t *b = ctx;
+	breaker_t saved = {0};
+	if (!parse_checkpoint(config_get("arcade", "breakwater_run", ""), &saved)) {
+		start_run(s, ctx);
+		return;
+	}
+	*b = (breaker_t){.paddle = 120.0f, .target = 120.0f, .lives = saved.lives, .wave = saved.wave, .rng = saved.rng};
+	memcpy(b->stage_order, saved.stage_order, sizeof(b->stage_order));
+	arcade_particles_clear(&b->sparks);
+	rack(b);
+	b->wave_score = saved.wave_score;
+	arcade_shell_restore_score(s, saved.wave_score);
+	sync_hud(s, b);
+}
+
+static void leave(arcade_shell_t *s, void *ctx) {
+	breaker_t *b = ctx;
+	cancel_serve(s, ctx);
+	// Keep the lives as they stand now, so stepping away can't refill them.
+	if (s && arcade_shell_state(s) != ARCADE_ST_TITLE && !b->lost && b->wave >= 1) write_checkpoint(b);
+	if (b->config_dirty) {
+		config_save();
+		b->config_dirty = false;
+	}
+}
+
+static void serve(breaker_t *b, float angle) {
 	b->served = true;
-	uint32_t r = arcade_rng_next(&b->rng);
-	float sign = (r & 1u) ? 1.0f : -1.0f;
-	float angle = sign * (0.22f + 0.01f * (float)((r >> 1) % 22u));
+	b->aiming_serve = false;
 	float spd = ball_speed(b);
 	b->balls[0].active = true;
 	b->balls[0].vx = spd * arcade_sin_ang(angle);
 	b->balls[0].vy = -spd * arcade_cos_ang(angle);
 }
 
+static void demo_serve(breaker_t *b) {
+	uint32_t r = arcade_rng_next(&b->rng);
+	float sign = (r & 1u) ? 1.0f : -1.0f;
+	serve(b, sign * (0.22f + 0.01f * (float)((r >> 1) % 22u)));
+}
+
+static float touch_target(const breaker_t *b, int x, int width) {
+	float hw = paddle_half_w(b);
+	return LV_CLAMP(8.0f + hw, (float)x * 240.0f / (float)width, 232.0f - hw);
+}
+
+static float serve_angle(const breaker_t *b) {
+	if (!b->aiming_serve) return 0.0f;
+	return LV_CLAMP(-0.65f, (b->paddle - b->serve_start_x) * 0.015f, 0.65f);
+}
+
 static void aim(arcade_shell_t *s, void *ctx, int x, int y) {
 	(void)y;
 	breaker_t *b = ctx;
-	float hw = paddle_half_w(b);
-	float min_x = 8.0f + hw;
-	float max_x = 232.0f - hw;
-	float target = fminf(max_x, fmaxf(min_x, (float)x * 240.0f / (float)arcade_shell_width(s)));
-	if (target != b->target) {
-		b->target = target;
+	if (!b->served && !b->aiming_serve) return;
+	float target = touch_target(b, x, arcade_shell_width(s));
+	if (target == b->target && (b->served || target == b->paddle)) return;
+	b->target = target;
+	if (b->aiming_serve) {
+		// Keep the preview and even a quick tap/release on the same origin.
+		b->paddle = target;
+		for (int i = 0; i < MAX_BALLS; ++i)
+			if (b->balls[i].active) b->balls[i].x = target;
+	}
+	arcade_shell_mark_dirty(s);
+}
+
+static void touch(arcade_shell_t *s, void *ctx, bool down, int x, int y) {
+	breaker_t *b = ctx;
+	if (b->lost) return;
+	if (down) {
+		if (!b->served) {
+			b->serve_start_x = touch_target(b, x, arcade_shell_width(s));
+			b->aiming_serve = true;
+		}
+		aim(s, ctx, x, y);
+	} else if (b->aiming_serve && !b->served) {
+		aim(s, ctx, x, y);
+		serve(b, serve_angle(b));
+		arcade_sfx_play(ARCADE_SFX_BOUNCE);
 		arcade_shell_mark_dirty(s);
 	}
 }
 
-static void touch(arcade_shell_t *s, void *ctx, bool down, int x, int y) {
-	if (!down) return;
+static void cancel_serve(arcade_shell_t *s, void *ctx) {
 	breaker_t *b = ctx;
-	aim(s, ctx, x, y);
-	if (!b->served && !b->lost) {
-		arcade_sfx_play(ARCADE_SFX_BOUNCE);
-		serve(b);
+	if (b->aiming_serve) {
+		b->aiming_serve = false;
 		arcade_shell_mark_dirty(s);
 	}
 }
@@ -289,7 +430,7 @@ static void apply_powerup(arcade_shell_t *s, breaker_t *b, drop_kind_t kind) {
 	switch (kind) {
 	case DROP_WIDE:
 		b->wide_t = 14.0f;
-		aim(s, b, (int)(b->target * (float)arcade_shell_width(s) / 240.0f), 0);
+		b->target = LV_CLAMP(8.0f + paddle_half_w(b), b->target, 232.0f - paddle_half_w(b));
 		arcade_shell_show_callout(s, tr("arcade_power_wide"), lv_color_hex(0x4CE0B8));
 		break;
 	case DROP_MULTI: {
@@ -303,7 +444,6 @@ static void apply_powerup(arcade_shell_t *s, breaker_t *b, drop_kind_t kind) {
 		}
 		if (src < 0) {
 			park_single_ball(b);
-			serve(b);
 			src = 0;
 		}
 		float spd = ball_speed(b);
@@ -321,7 +461,8 @@ static void apply_powerup(arcade_shell_t *s, breaker_t *b, drop_kind_t kind) {
 				};
 			}
 		}
-		b->served = true;
+		// A capsule can arrive just after a lost life. Its extra balls
+		// stay on the paddle for the next deliberate serve.
 		break;
 	}
 	case DROP_PIERCE:
@@ -387,12 +528,12 @@ static void advance_one_ball(arcade_shell_t *s, breaker_t *b, bw_ball_t *ball, f
 	float old_x = ball->x, old_y = ball->y;
 	ball->x += ball->vx * dt;
 	ball->y += ball->vy * dt;
-	if (ball->x < 12.0f) {
-		ball->x = 12.0f;
+	if (ball->x < BALL_LEFT) {
+		ball->x = BALL_LEFT;
 		ball->vx = fabsf(ball->vx);
 	}
-	if (ball->x > 228.0f) {
-		ball->x = 228.0f;
+	if (ball->x > BALL_RIGHT) {
+		ball->x = BALL_RIGHT;
 		ball->vx = -fabsf(ball->vx);
 	}
 	if (ball->y < 79.0f) {
@@ -445,8 +586,12 @@ static void advance_one_ball(arcade_shell_t *s, breaker_t *b, bw_ball_t *ball, f
 					arcade_shell_show_callout(s, tr("arcade_level_clear"), lv_color_hex(0x4CE0B8));
 				}
 				rack(b);
+				if (!demo) {
+					b->wave_score = arcade_shell_score(s);
+					write_checkpoint(b); // in memory; flushed to the card on exit
+				}
 				sync_hud(s, b);
-				if (demo) serve(b);
+				if (demo) demo_serve(b);
 			}
 			return;
 		}
@@ -477,7 +622,7 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 		float lead_x = b->balls[0].active ? b->balls[0].x : 120.0f;
 		float lead_y = b->balls[0].active ? b->balls[0].y : 200.0f;
 		b->target = fmaxf(34.0f, fminf(206.0f, lead_x + arcade_sin_ang(lead_y * 0.03f) * 13.0f));
-		if (!b->served) serve(b);
+		if (!b->served) demo_serve(b);
 	}
 
 	float hw = paddle_half_w(b);
@@ -499,8 +644,9 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 	}
 
 	if (!b->served) {
-		b->balls[0].x = b->paddle;
-		b->balls[0].y = PADDLE_Y - 9.0f;
+		for (int i = 0; i < MAX_BALLS; ++i) {
+			if (b->balls[i].active) b->balls[i].x = b->paddle;
+		}
 		return;
 	}
 
@@ -529,12 +675,13 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 				arcade_sfx_play(ARCADE_SFX_MISS);
 				if (b->lives <= 0) {
 					b->lost = true;
+					clear_checkpoint(b);
 					sync_hud(s, b);
 					arcade_shell_trigger_game_over(s, 180);
 				} else {
 					park_single_ball(b);
 					sync_hud(s, b);
-					arcade_shell_show_callout(s, tr("arcade_tap_launch"), theme()->accent);
+					arcade_shell_show_callout(s, tr("arcade_release_launch"), theme()->accent);
 				}
 			}
 		}
@@ -615,6 +762,17 @@ static void render(arcade_shell_t *s, void *ctx, bool full) {
 
 	int pw = (int)lroundf(paddle_half_w(b) * 2.0f);
 	int px = (int)lroundf(b->paddle) - pw / 2;
+
+	// Thumb track: steer down here, below the paddle, and the incoming
+	// capsules above it stay in view. A grip marks where the paddle sits.
+	if (arcade_shell_state(s) == ARCADE_ST_PLAYING) {
+		const int track_y = PADDLE_Y + 34;
+		for (int x = (int)BALL_LEFT; x <= (int)BALL_RIGHT; x += 6) {
+			arcade_fb_hline(fb, x, x + 2, track_y, 0xBEFB, 70);
+		}
+		int gx = (int)lroundf(b->paddle);
+		arcade_fb_fill_rrect_alpha(fb, gx - 12, track_y - 2, 24, 5, 2, 0xBEFB, 150);
+	}
 	uint16_t pad_c = b->pierce_t > 0.0f ? 0xFB2F : (b->wide_t > 0.0f ? 0x4F17 : 0x6e17);
 	arcade_fb_fill_rrect(fb, px + 1, PADDLE_Y + 11, pw + 2, 4, 2, 0x116a);
 	arcade_fb_fill_rrect(fb, px, PADDLE_Y - 2, pw, 9, 4, pad_c);
@@ -631,6 +789,17 @@ static void render(arcade_shell_t *s, void *ctx, bool full) {
 	}
 
 	uint16_t ball_c = b->pierce_t > 0.0f ? 0xFD20 : 0xff77;
+	if (!b->served && !b->lost && arcade_shell_state(s) == ARCADE_ST_PLAYING) {
+		float angle = serve_angle(b);
+		float dx = arcade_sin_ang(angle), dy = -arcade_cos_ang(angle);
+		for (int d = 9; d <= 57; d += 8) {
+			float x = b->balls[0].x + d * dx;
+			if (x < BALL_LEFT) x = 2.0f * BALL_LEFT - x;
+			if (x > BALL_RIGHT) x = 2.0f * BALL_RIGHT - x;
+			int y = (int)lroundf(b->balls[0].y + d * dy);
+			arcade_fb_fill_circle(fb, (int)lroundf(x), y, d == 57 ? 3 : 1, ball_c);
+		}
+	}
 	for (int i = 0; i < MAX_BALLS; i++) {
 		if (!b->balls[i].active) continue;
 		int bx = (int)lroundf(b->balls[i].x), by = (int)lroundf(b->balls[i].y);
@@ -654,12 +823,16 @@ void game_breakwater_open(gui_config_t *cfg) {
 		.compact_scene = true,
 		.dark_backdrop = true,
 		.on_enter = enter_attract,
+		.on_exit = leave,
 		.on_start = start_run,
+		.has_saved_run = has_saved,
+		.on_resume_saved = resume_run,
 		.on_step = step,
 		.is_idle = waiting_for_serve,
 		.on_render = render,
 		.on_touch = touch,
 		.on_drag = aim,
+		.on_cancel = cancel_serve,
 	};
 	if (!shell) shell = arcade_shell_create(cfg, &ops, &game);
 	arcade_shell_open(shell);

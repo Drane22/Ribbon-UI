@@ -128,6 +128,12 @@ bool audio_get_bit_perfect(void);
 // 1..12.
 void audio_set_fade(bool enabled, int seconds);
 
+// The sleep timer's fade-out: 0..1024 (Q10), unity when no timer is fading.
+// Multiplied into the samples on the way out, after any track fade; the saved
+// volume is never touched. Not applied to DoP, which a gain would turn to noise.
+void audio_set_sleep_gain_q10(int gain);
+int audio_get_sleep_gain_q10(void);
+
 void audio_resume();
 
 void audio_stop();

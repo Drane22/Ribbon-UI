@@ -1,11 +1,37 @@
 #include "startup_anim.h"
 
-#include "src/gui/fonts/fonts.h"
-#include "src/gui/shell/icons.h"
+#include <stdlib.h>
+
+#include "lvgl/src/misc/cache/instance/lv_image_cache.h"
+#include "src/gui/shell/bootmark.h"
 #include "src/gui/shell/theme.h"
 #include "src/system/core/config.h"
+#include "src/system/device/bootlogo.h"
+#include "src/system/device/bootsplash.h"
 
-static lv_obj_t *overlay, *ribbon_clip;
+// The last stretch of the start-up mark (bootmark.h), in LVGL.
+//
+// On the device the boot splash has been writing "HiBy" into the framebuffer
+// in step with the real start-up, and hands over how much it wrote; on the
+// host, where start-up takes a blink, this starts from the ghost -- the boot
+// logo. Either way the ribbon finishes the word at an even pen speed, the
+// finished word holds for a beat, and the overlay dissolves into Home, which
+// is already built underneath it.
+
+#define FRAME_MS 33
+#define WRITE_S 1.6f // the whole word, at the pen's pace
+#define HOLD_S 0.35f // the finished word, still
+#define FADE_S 0.45f
+
+static lv_obj_t *image; // the whole screen: background and mark, one picture
+static lv_timer_t *timer;
+static bootmark_t *mark;
+static lv_image_dsc_t dsc;
+static uint16_t *pixels;
+static int mark_x, mark_y, mark_w, mark_h;
+static uint32_t start_tick;
+static float p_start, write_s;
+static bool complete;
 static bool played_this_boot;
 
 bool startup_anim_enabled(void) { return config_get_int("ui", "startup_animation", 1) != 0; }
@@ -15,51 +41,101 @@ void startup_anim_set_enabled(bool enabled) {
 	config_save();
 }
 
-static void frame(void *obj, int32_t ms) {
-	// Unroll from left to right, hold the completed mark, then reveal Home.
-	int t = LV_CLAMP(0, ms, 760);
-	int left = 760 - t;
-	lv_obj_set_width(ribbon_clip, 40 + 88 * (760 * 760 - left * left) / (760 * 760));
-	lv_obj_set_style_opa(obj, LV_CLAMP(0, (1400 - ms) * 255 / 220, 255), 0);
+static void finish(void) {
+	if (timer) lv_timer_delete(timer);
+	timer = NULL;
+	if (image) lv_obj_delete(image);
+	image = NULL;
+	if (pixels) {
+		lv_image_cache_drop(&dsc);
+		free(pixels);
+	}
+	pixels = NULL;
+	bootmark_destroy(mark);
+	mark = NULL;
 }
 
-static void done(lv_anim_t *a) {
-	(void)a;
-	lv_obj_delete(overlay);
-	overlay = NULL;
+static float ease_in_out(float x) { return x < 0.5f ? 2.0f * x * x : 1.0f - 2.0f * (1.0f - x) * (1.0f - x); }
+
+// Draws the mark at `progress` into the screen-sized picture, and has LVGL
+// redraw only the mark's rectangle.
+static void draw(float progress) {
+	bootmark_render(mark, progress, pixels + (size_t)mark_y * dsc.header.w + mark_x, (int)dsc.header.w);
+	lv_area_t a;
+	lv_obj_get_coords(image, &a);
+	a.x1 += mark_x;
+	a.y1 += mark_y;
+	a.x2 = a.x1 + mark_w - 1;
+	a.y2 = a.y1 + mark_h - 1;
+	lv_obj_invalidate_area(image, &a);
 }
 
-void startup_anim_start(const gui_config_t *cfg) {
+static void tick_cb(lv_timer_t *t) {
+	(void)t;
+	float here = (float)lv_tick_elaps(start_tick) / 1000.0f;
+	if (here <= write_s) {
+		// The last of the word, the pen easing off as it reaches the tail.
+		float k = write_s > 0 ? here / write_s : 1.0f;
+		float e = 1.0f - (1.0f - k) * (1.0f - k);
+		draw(p_start + (1.0f - p_start) * e);
+		return;
+	}
+	float fade_at = write_s + HOLD_S;
+	if (!complete) {
+		// Once, not every frame: the finished word does not change.
+		draw(1.0f);
+		complete = true;
+	}
+	if (here < fade_at) return;
+	float k = (here - fade_at) / FADE_S;
+	if (k >= 1.0f) {
+		finish();
+		return;
+	}
+	// The veil over Home thins out, the mark with it: one picture, so one
+	// opacity for all of it and no seam where the mark's rectangle ends.
+	lv_obj_set_style_image_opa(image, (lv_opa_t)(255.0f * (1.0f - ease_in_out(k))), 0);
+}
+
+void startup_anim_start(const gui_config_t *cfg, float splash_reached) {
 	if (played_this_boot || !startup_anim_enabled()) return;
 	played_this_boot = true;
-	overlay = lv_obj_create(lv_layer_sys());
-	lv_obj_remove_style_all(overlay);
-	lv_obj_set_size(overlay, cfg->screen_width, cfg->screen_height);
-	lv_obj_set_style_bg_color(overlay, lv_color_hex(theme_is_dark() ? 0x151825 : 0xf4f3fa), 0);
-	lv_obj_set_scrollable(overlay, false);
-	lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
-	ribbon_clip = lv_obj_create(overlay);
-	lv_obj_remove_style_all(ribbon_clip);
-	lv_obj_set_size(ribbon_clip, 40, 128);
-	lv_obj_set_pos(ribbon_clip, cfg->screen_width / 2 - 64, cfg->screen_height / 2 - 99);
-	lv_obj_set_scrollable(ribbon_clip, false);
-	lv_obj_t *ribbon = lv_image_create(ribbon_clip);
-	lv_image_set_src(ribbon, &icon_ribbon_boot);
-	lv_obj_set_style_image_recolor(ribbon, theme()->accent, 0);
-	lv_obj_set_style_image_recolor_opa(ribbon, LV_OPA_20, 0);
+	// A custom boot logo is a picture of the user's: no ribbon to continue.
+	if (bootlogo_has_custom()) return;
 
-	lv_obj_t *wordmark = lv_label_create(overlay);
-	lv_label_set_text(wordmark, "HiBy");
-	lv_obj_set_style_text_font(wordmark, &font_ui_28_bold, 0);
-	lv_obj_set_style_text_color(wordmark, lv_color_hex(theme_is_dark() ? 0xf2f3ff : 0x20243b), 0);
-	lv_obj_align(wordmark, LV_ALIGN_CENTER, 0, 32);
+	mark = bootsplash_take_mark();
+	if (!mark) mark = bootmark_create(cfg->screen_width, cfg->screen_height, theme_is_dark(), theme_get_accent());
+	if (!mark) return;
+	bootmark_rect(mark, &mark_x, &mark_y, &mark_w, &mark_h);
+	const int32_t sw = cfg->screen_width, sh = cfg->screen_height;
+	// The whole screen as one picture -- about 750 KB for a second. Two
+	// objects (a background and the mark over it) fade unevenly where they
+	// meet, and the mark's rectangle shows through the dissolve.
+	pixels = malloc(sizeof(uint16_t) * (size_t)sw * (size_t)sh);
+	if (!pixels) {
+		finish();
+		return;
+	}
+	uint16_t bg = bootmark_background565(mark);
+	for (size_t i = 0; i < (size_t)sw * sh; i++) pixels[i] = bg;
 
-	lv_anim_t a;
-	lv_anim_init(&a);
-	lv_anim_set_var(&a, overlay);
-	lv_anim_set_exec_cb(&a, frame);
-	lv_anim_set_values(&a, 0, 1400);
-	lv_anim_set_duration(&a, 1400);
-	lv_anim_set_completed_cb(&a, done);
-	lv_anim_start(&a);
+	complete = false;
+	p_start = splash_reached > 0.0f ? (splash_reached < 1.0f ? splash_reached : 1.0f) : 0.0f;
+	write_s = WRITE_S * (1.0f - p_start);
+	if (write_s < 0.25f) write_s = 0.25f; // even the last letter is written, not snapped in
+
+	dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+	dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+	dsc.header.w = (uint32_t)sw;
+	dsc.header.h = (uint32_t)sh;
+	dsc.header.stride = (uint32_t)sw * 2u;
+	dsc.data_size = (uint32_t)sw * (uint32_t)sh * 2u;
+	dsc.data = (const uint8_t *)pixels;
+	image = lv_image_create(lv_layer_sys());
+	lv_image_set_src(image, &dsc);
+	lv_obj_set_pos(image, 0, 0);
+	draw(p_start);
+
+	start_tick = lv_tick_get();
+	timer = lv_timer_create(tick_cb, FRAME_MS, NULL);
 }

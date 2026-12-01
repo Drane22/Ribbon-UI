@@ -22,6 +22,7 @@ typedef struct {
 	char title[256];
 	char artist[256];
 	bool needs_read;
+	bool needs_warm;
 } slot_meta_t;
 
 // 0 = prev (-1), 1 = next (+1), 2 = auto up-next
@@ -90,6 +91,10 @@ void upnext_poll(void) {
 		if (!s->valid || strcmp(s->path, job.path) != 0) {
 			continue;
 		}
+		s->needs_warm = false;
+		if (!s->needs_read) {
+			continue;
+		}
 		s->needs_read = false;
 		if (have_title) {
 			snprintf(s->title, sizeof(s->title), "%s", resolved_title);
@@ -137,23 +142,38 @@ static void *meta_worker(void *unused) {
 
 static void schedule_read(void) {
 	if (job_busy) return;
-	for (int i = 2; i >= 0; i--) {
-		if (!slots[i].needs_read) continue;
-		if (!worker_started) {
-			pthread_t thread;
-			if (pthread_create(&thread, NULL, meta_worker, NULL) != 0) return;
-			pthread_detach(thread);
-			worker_started = true;
+	// Next (+1) first so manual skip / swipe has warm playback tags immediately,
+	// then auto up-next, then previous (-1).
+	static const int ORDER[3] = {1, 2, 0};
+	for (int pass = 0; pass < 2; pass++) {
+		for (int k = 0; k < 3; k++) {
+			int i = ORDER[k];
+			slot_meta_t *s = &slots[i];
+			if (!s->valid) continue;
+			if (pass == 0 && !s->needs_read) continue;
+			if (pass == 1) {
+				if (!s->needs_warm) continue;
+				if (metadata_preview_cached(s->path)) {
+					s->needs_warm = false;
+					continue;
+				}
+			}
+			if (!worker_started) {
+				pthread_t thread;
+				if (pthread_create(&thread, NULL, meta_worker, NULL) != 0) return;
+				pthread_detach(thread);
+				worker_started = true;
+			}
+			job_busy = true;
+			pthread_mutex_lock(&job_lock);
+			snprintf(job.path, sizeof(job.path), "%s", s->path);
+			job.is_streaming = s->is_streaming;
+			job.is_podcast = s->is_podcast;
+			job_pending = true;
+			pthread_cond_signal(&job_wake);
+			pthread_mutex_unlock(&job_lock);
+			return;
 		}
-		job_busy = true;
-		pthread_mutex_lock(&job_lock);
-		snprintf(job.path, sizeof(job.path), "%s", slots[i].path);
-		job.is_streaming = slots[i].is_streaming;
-		job.is_podcast = slots[i].is_podcast;
-		job_pending = true;
-		pthread_cond_signal(&job_wake);
-		pthread_mutex_unlock(&job_lock);
-		break;
 	}
 }
 
@@ -203,16 +223,19 @@ static bool resolve_slot(int idx, const device_up_next_t *info) {
 			memcpy(s->artist, slots[other].artist, sizeof(s->artist));
 			s->has_text = true;
 			s->resolved = true;
+			s->needs_warm = !info->is_streaming && !metadata_preview_cached(info->path);
 			return true;
 		}
 	}
 
-	// Fast path 3: indexed local library SQLite lookup.
+	// Fast path 3: indexed local library SQLite lookup (still warm full tags in
+	// background so metadata_read_for_playback hits RAM on track switch).
 	if (!info->is_streaming && !info->is_podcast && library_is_open()) {
 		if (library_track_names(info->path, s->title, sizeof(s->title), s->artist, sizeof(s->artist)) &&
 			s->title[0]) {
 			s->has_text = true;
 			s->resolved = true;
+			s->needs_warm = !metadata_preview_cached(info->path);
 			return true;
 		}
 	}

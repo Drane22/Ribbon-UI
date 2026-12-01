@@ -169,6 +169,17 @@ static const char *const SCHEMA[] = {
 	// one row. A database without it was filed with nothing split or joined.
 	"CREATE TABLE IF NOT EXISTS ORGANIZE_STATE(id INT PRIMARY KEY, rules TEXT)",
 
+	// Local: dated listening stats and Ribbon recap aggregates, keyed by local
+	// calendar day (YYYYMMDD) and library path, plus card UID and idempotent
+	// checkpoint state. Kept separate from MEDIA_TABLE and PLAY_COUNTS.
+	"CREATE TABLE IF NOT EXISTS LISTENING_STATS_META(id INT PRIMARY KEY, db_uid INT NOT NULL,"
+	" tracking_start_day INT NOT NULL, undated_seconds INT NOT NULL, undated_plays INT NOT NULL)",
+	"CREATE TABLE IF NOT EXISTS LISTENING_STATS_DAILY(day INT NOT NULL, path TEXT NOT NULL COLLATE NOCASE,"
+	" seconds INT NOT NULL, plays INT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,"
+	" PRIMARY KEY(day, path))",
+	"CREATE TABLE IF NOT EXISTS LISTENING_STATS_CHECKPOINT(session_id INT PRIMARY KEY, last_seq INT NOT NULL,"
+	" updated_at INT NOT NULL)",
+
 	"CREATE TABLE IF NOT EXISTS VERSION_TABLE( version_id INT,PRIMARY KEY(version_id))",
 	"CREATE TABLE IF NOT EXISTS COUNT_TABLE( cn INT)",
 };
@@ -1430,7 +1441,26 @@ static void library_scan_stop_and_wait(void);
 static void finalize_statements(void);
 static void finalize_known(void);
 
+#define CLOSE_HOOK_MAX 4
+static library_close_hook_t close_hooks[CLOSE_HOOK_MAX];
+static int close_hook_count;
+
+void library_add_close_hook(library_close_hook_t hook) {
+	if (!hook || close_hook_count >= CLOSE_HOOK_MAX) {
+		return;
+	}
+	for (int i = 0; i < close_hook_count; i++) {
+		if (close_hooks[i] == hook) {
+			return;
+		}
+	}
+	close_hooks[close_hook_count++] = hook;
+}
+
 void library_close(void) {
+	for (int i = 0; i < close_hook_count; i++) {
+		close_hooks[i]();
+	}
 	// Waits, rather than just asking: a scan still in flight owns prepared
 	// statements, sqlite3_close() then answers SQLITE_BUSY and leaves the file
 	// open -- and on this device an open file on the card makes the unmount
@@ -1463,9 +1493,9 @@ static bool playlist_table(const char *name, char *out, size_t out_size);
 // left where it was, which no scan can rebuild. The playlists, one table each,
 // are found by name.
 static const char *const KEPT_TABLES[] = {
-	"FAVOURITES",			"PLAYBACK_STATE",		"PLAYBACK_QUEUE", "PLAYBACK_QUEUE_STATE",
-	"PLAYBACK_QUEUE_QUERY", "PLAYBACK_QUEUE_ALBUM", "PLAYLIST_MIGRATION",   "PLAY_COUNTS",
-	"PLAY_HISTORY",
+	"FAVOURITES",			"PLAYBACK_STATE",		"PLAYBACK_QUEUE",			  "PLAYBACK_QUEUE_STATE",
+	"PLAYBACK_QUEUE_QUERY", "PLAYBACK_QUEUE_ALBUM", "PLAYLIST_MIGRATION",		  "PLAY_COUNTS",
+	"PLAY_HISTORY",			"LISTENING_STATS_META", "LISTENING_STATS_DAILY",	  "LISTENING_STATS_CHECKPOINT",
 };
 
 // Copies one table from the attached damaged file. A table the damage reaches
@@ -8065,4 +8095,1357 @@ int library_search(const char *query, int per_category, library_search_cb_t cb, 
 	}
 	pthread_mutex_unlock(&db_lock);
 	return total;
+}
+
+// ---------------------------------------------------------------------------
+// Listening stats & Ribbon recap storage
+// ---------------------------------------------------------------------------
+
+static int64_t generate_random_id64(void) {
+	uint64_t val = 0;
+	FILE *ur = fopen("/dev/urandom", "rb");
+	if (ur) {
+		size_t got = fread(&val, 1, sizeof(val), ur);
+		fclose(ur);
+		if (got == sizeof(val)) {
+			val &= 0x7fffffffffffffffULL;
+			if (val != 0) {
+				return (int64_t)val;
+			}
+		}
+	}
+	struct timespec ts = {0, 0};
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	static uint64_t seq_salt = 0x9e3779b97f4a7c15ULL;
+	seq_salt += 0xbf58476d1ce4e5b9ULL;
+	val = ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec ^ ((uint64_t)getpid() << 16) ^ seq_salt;
+	val &= 0x7fffffffffffffffULL;
+	return val ? (int64_t)val : 1;
+}
+
+static bool db_handle_live_locked(void) {
+	if (!db) {
+		return false;
+	}
+	if (db_file[0] && strcmp(db_file, ":memory:") != 0 && file_identity_changed(db_file, &db_identity)) {
+		return false;
+	}
+	return true;
+}
+
+static int64_t stats_meta_ensure_locked(int *start_day_out, int64_t *undated_secs_out, int64_t *undated_plays_out) {
+	if (start_day_out) {
+		*start_day_out = 0;
+	}
+	if (undated_secs_out) {
+		*undated_secs_out = 0;
+	}
+	if (undated_plays_out) {
+		*undated_plays_out = 0;
+	}
+	if (!db_handle_live_locked()) {
+		return 0;
+	}
+
+	sqlite3_stmt *stmt = NULL;
+	int64_t uid = 0;
+	if (sqlite3_prepare_v2(db,
+						   "SELECT db_uid, tracking_start_day, undated_seconds, undated_plays"
+						   " FROM LISTENING_STATS_META WHERE id = 0",
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			uid = sqlite3_column_int64(stmt, 0);
+			if (start_day_out) {
+				*start_day_out = sqlite3_column_int(stmt, 1);
+			}
+			if (undated_secs_out) {
+				*undated_secs_out = sqlite3_column_int64(stmt, 2);
+			}
+			if (undated_plays_out) {
+				*undated_plays_out = sqlite3_column_int64(stmt, 3);
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	if (uid > 0) {
+		return uid;
+	}
+
+	uid = generate_random_id64();
+	stmt = NULL;
+	if (sqlite3_prepare_v2(db,
+						   "INSERT INTO LISTENING_STATS_META(id, db_uid, tracking_start_day, undated_seconds, undated_plays)"
+						   " VALUES(0, ?1, 0, 0, 0)"
+						   " ON CONFLICT(id) DO UPDATE SET db_uid = ?1 WHERE LISTENING_STATS_META.db_uid <= 0",
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int64(stmt, 1, uid);
+		if (sqlite3_step(stmt) != SQLITE_DONE) {
+			uid = 0;
+		}
+		sqlite3_finalize(stmt);
+	} else {
+		uid = 0;
+	}
+	return uid;
+}
+
+int64_t library_stats_db_uid(void) {
+	pthread_mutex_lock(&db_lock);
+	int64_t uid = stats_meta_ensure_locked(NULL, NULL, NULL);
+	pthread_mutex_unlock(&db_lock);
+	return uid;
+}
+
+static void trim_copy(const char *src, char *dst, size_t dst_size) {
+	if (!dst || dst_size == 0) {
+		return;
+	}
+	dst[0] = '\0';
+	if (!src) {
+		return;
+	}
+	while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') {
+		src++;
+	}
+	size_t len = strlen(src);
+	while (len > 0 && (src[len - 1] == ' ' || src[len - 1] == '\t' || src[len - 1] == '\r' || src[len - 1] == '\n')) {
+		len--;
+	}
+	if (len >= dst_size) {
+		len = dst_size - 1;
+	}
+	memcpy(dst, src, len);
+	dst[len] = '\0';
+}
+
+static void fallback_stem_from_path(const char *path, char *out, size_t out_size) {
+	if (!out || out_size == 0) {
+		return;
+	}
+	out[0] = '\0';
+	if (!path || !path[0]) {
+		return;
+	}
+	const char *q = strstr(path, "?track=");
+	size_t plen = q ? (size_t)(q - path) : strlen(path);
+	const char *base = path;
+	for (size_t i = 0; i < plen; i++) {
+		if (path[i] == '/') {
+			base = path + i + 1;
+		}
+	}
+	size_t blen = (size_t)((path + plen) - base);
+	const char *dot = NULL;
+	for (size_t i = 0; i < blen; i++) {
+		if (base[i] == '.') {
+			dot = base + i;
+		}
+	}
+	if (dot && dot > base) {
+		blen = (size_t)(dot - base);
+	}
+	if (blen >= out_size) {
+		blen = out_size - 1;
+	}
+	memcpy(out, base, blen);
+	out[blen] = '\0';
+}
+
+static bool physical_path_available(const char *path) {
+	if (!path || !path[0]) {
+		return false;
+	}
+	char phys[512];
+	const char *q = strstr(path, "?track=");
+	size_t len = q ? (size_t)(q - path) : strlen(path);
+	if (len == 0 || len >= sizeof(phys)) {
+		return false;
+	}
+	memcpy(phys, path, len);
+	phys[len] = '\0';
+	struct stat st;
+	return stat(phys, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+bool library_stats_track_lookup(const char *path, char *title_out, size_t title_size, char *artist_out,
+								size_t artist_size, char *album_out, size_t album_size) {
+	if (title_out && title_size > 0) {
+		title_out[0] = '\0';
+	}
+	if (artist_out && artist_size > 0) {
+		artist_out[0] = '\0';
+	}
+	if (album_out && album_size > 0) {
+		album_out[0] = '\0';
+	}
+	if (!path || !path[0]) {
+		return false;
+	}
+
+	bool found = false;
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db_handle_live_locked() &&
+		sqlite3_prepare_v2(db,
+						   "SELECT name, COALESCE(NULLIF(artist, ''), album_artist), album"
+						   " FROM MEDIA_TABLE WHERE path = ?1 LIMIT 1",
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			found = true;
+			const char *name = (const char *)sqlite3_column_text(stmt, 0);
+			const char *artist = (const char *)sqlite3_column_text(stmt, 1);
+			const char *album = (const char *)sqlite3_column_text(stmt, 2);
+			if (title_out && title_size > 0) {
+				trim_copy(name, title_out, title_size);
+				if (!title_out[0]) {
+					fallback_stem_from_path(path, title_out, title_size);
+				}
+			}
+			if (artist_out && artist_size > 0) {
+				trim_copy(artist, artist_out, artist_size);
+			}
+			if (album_out && album_size > 0) {
+				trim_copy(album, album_out, album_size);
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+	return found;
+}
+
+library_stats_commit_result_t library_stats_commit_batch(int64_t expected_uid, int64_t session_id, int seq,
+														 const library_stats_daily_row_t *rows, int row_count,
+														 int undated_seconds, int undated_plays) {
+	if (session_id == 0 || seq <= 0) {
+		return LIBRARY_STATS_COMMIT_ERROR;
+	}
+	if (row_count < 0 || undated_seconds < 0 || undated_plays < 0) {
+		return LIBRARY_STATS_COMMIT_ERROR;
+	}
+	if (row_count == 0 && undated_seconds == 0 && undated_plays == 0) {
+		return LIBRARY_STATS_COMMIT_OK;
+	}
+
+	pthread_mutex_lock(&db_lock);
+	if (!db_handle_live_locked()) {
+		pthread_mutex_unlock(&db_lock);
+		return LIBRARY_STATS_COMMIT_CARD_MISMATCH;
+	}
+
+	int64_t uid = stats_meta_ensure_locked(NULL, NULL, NULL);
+	if (uid <= 0 || (expected_uid > 0 && uid != expected_uid)) {
+		pthread_mutex_unlock(&db_lock);
+		return LIBRARY_STATS_COMMIT_CARD_MISMATCH;
+	}
+
+	if (!exec("SAVEPOINT stats_commit")) {
+		pthread_mutex_unlock(&db_lock);
+		return LIBRARY_STATS_COMMIT_ERROR;
+	}
+
+	sqlite3_stmt *stmt = NULL;
+	int last_seq = 0;
+	bool seen_session = false;
+	if (sqlite3_prepare_v2(db, "SELECT last_seq FROM LISTENING_STATS_CHECKPOINT WHERE session_id = ?1", -1, &stmt,
+						   NULL) != SQLITE_OK) {
+		exec("ROLLBACK TO stats_commit");
+		exec("RELEASE stats_commit");
+		pthread_mutex_unlock(&db_lock);
+		return LIBRARY_STATS_COMMIT_ERROR;
+	}
+	sqlite3_bind_int64(stmt, 1, session_id);
+	if (sqlite3_step(stmt) == SQLITE_ROW) {
+		seen_session = true;
+		last_seq = sqlite3_column_int(stmt, 0);
+	}
+	sqlite3_finalize(stmt);
+
+	if (seen_session && last_seq >= seq) {
+		exec("RELEASE stats_commit");
+		pthread_mutex_unlock(&db_lock);
+		return LIBRARY_STATS_COMMIT_DUPLICATE;
+	}
+
+	bool ok = true;
+	stmt = NULL;
+	if (sqlite3_prepare_v2(db,
+						   "INSERT INTO LISTENING_STATS_CHECKPOINT(session_id, last_seq, updated_at)"
+						   " VALUES(?1, ?2, CAST(strftime('%s','now') AS INT))"
+						   " ON CONFLICT(session_id) DO UPDATE SET last_seq = excluded.last_seq,"
+						   " updated_at = excluded.updated_at",
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int64(stmt, 1, session_id);
+		sqlite3_bind_int(stmt, 2, seq);
+		ok = sqlite3_step(stmt) == SQLITE_DONE;
+		sqlite3_finalize(stmt);
+	} else {
+		ok = false;
+	}
+
+	if (ok && !seen_session) {
+		exec_quiet("DELETE FROM LISTENING_STATS_CHECKPOINT WHERE session_id NOT IN ("
+				   "SELECT session_id FROM LISTENING_STATS_CHECKPOINT ORDER BY updated_at DESC, session_id DESC LIMIT 16)");
+	}
+
+	int min_day = 0;
+	if (ok && rows && row_count > 0) {
+		stmt = NULL;
+		if (sqlite3_prepare_v2(
+				db,
+				"INSERT INTO LISTENING_STATS_DAILY(day, path, seconds, plays, title, artist, album)"
+				" VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+				" ON CONFLICT(day, path) DO UPDATE SET"
+				" seconds = seconds + excluded.seconds,"
+				" plays = plays + excluded.plays,"
+				" title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE LISTENING_STATS_DAILY.title END,"
+				" artist = CASE WHEN excluded.artist <> '' THEN excluded.artist ELSE LISTENING_STATS_DAILY.artist END,"
+				" album = CASE WHEN excluded.album <> '' THEN excluded.album ELSE LISTENING_STATS_DAILY.album END",
+				-1, &stmt, NULL) == SQLITE_OK) {
+			for (int i = 0; i < row_count && ok; i++) {
+				const library_stats_daily_row_t *r = &rows[i];
+				if (r->day <= 0 || !r->path || !r->path[0] || (r->seconds <= 0 && r->plays <= 0)) {
+					continue;
+				}
+				int secs = r->seconds > 0 ? r->seconds : 0;
+				int plays = r->plays > 0 ? r->plays : 0;
+				char clean_title[256];
+				char clean_artist[256];
+				char clean_album[256];
+				trim_copy(r->title, clean_title, sizeof(clean_title));
+				if (!clean_title[0]) {
+					fallback_stem_from_path(r->path, clean_title, sizeof(clean_title));
+				}
+				trim_copy(r->artist, clean_artist, sizeof(clean_artist));
+				trim_copy(r->album, clean_album, sizeof(clean_album));
+
+				sqlite3_reset(stmt);
+				sqlite3_bind_int(stmt, 1, r->day);
+				sqlite3_bind_text(stmt, 2, r->path, -1, SQLITE_TRANSIENT);
+				sqlite3_bind_int(stmt, 3, secs);
+				sqlite3_bind_int(stmt, 4, plays);
+				sqlite3_bind_text(stmt, 5, clean_title, -1, SQLITE_TRANSIENT);
+				sqlite3_bind_text(stmt, 6, clean_artist, -1, SQLITE_TRANSIENT);
+				sqlite3_bind_text(stmt, 7, clean_album, -1, SQLITE_TRANSIENT);
+				ok = sqlite3_step(stmt) == SQLITE_DONE;
+				if (ok && (min_day == 0 || r->day < min_day)) {
+					min_day = r->day;
+				}
+			}
+			sqlite3_finalize(stmt);
+		} else {
+			ok = false;
+		}
+	}
+
+	if (ok && (min_day > 0 || undated_seconds > 0 || undated_plays > 0)) {
+		stmt = NULL;
+		if (sqlite3_prepare_v2(
+				db,
+				"UPDATE LISTENING_STATS_META SET"
+				" tracking_start_day = CASE"
+				" WHEN ?1 > 0 AND (tracking_start_day <= 0 OR ?1 < tracking_start_day) THEN ?1"
+				" ELSE tracking_start_day END,"
+				" undated_seconds = undated_seconds + ?2,"
+				" undated_plays = undated_plays + ?3"
+				" WHERE id = 0",
+				-1, &stmt, NULL) == SQLITE_OK) {
+			sqlite3_bind_int(stmt, 1, min_day);
+			sqlite3_bind_int(stmt, 2, undated_seconds);
+			sqlite3_bind_int(stmt, 3, undated_plays);
+			ok = sqlite3_step(stmt) == SQLITE_DONE;
+			sqlite3_finalize(stmt);
+		} else {
+			ok = false;
+		}
+	}
+
+	if (!ok) {
+		exec("ROLLBACK TO stats_commit");
+		exec("RELEASE stats_commit");
+		pthread_mutex_unlock(&db_lock);
+		return LIBRARY_STATS_COMMIT_ERROR;
+	}
+	ok = exec("RELEASE stats_commit");
+	pthread_mutex_unlock(&db_lock);
+	return ok ? LIBRARY_STATS_COMMIT_OK : LIBRARY_STATS_COMMIT_ERROR;
+}
+
+bool library_stats_clear_recap(void) {
+	pthread_mutex_lock(&db_lock);
+	if (!db_handle_live_locked()) {
+		pthread_mutex_unlock(&db_lock);
+		return false;
+	}
+	(void)stats_meta_ensure_locked(NULL, NULL, NULL);
+	bool ok = exec("SAVEPOINT stats_clear");
+	if (ok) {
+		ok = exec("DELETE FROM LISTENING_STATS_DAILY") &&
+			 exec("DELETE FROM LISTENING_STATS_CHECKPOINT") &&
+			 exec("UPDATE LISTENING_STATS_META SET tracking_start_day = 0, undated_seconds = 0, undated_plays = 0"
+				  " WHERE id = 0");
+		if (!ok) {
+			exec("ROLLBACK TO stats_clear");
+		}
+		ok = exec("RELEASE stats_clear") && ok;
+	}
+	pthread_mutex_unlock(&db_lock);
+	return ok;
+}
+
+static int stats_days_in_month(int year, int month) {
+	static const int DAYS[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	if (month < 1 || month > 12) {
+		return 30;
+	}
+	if (month == 2 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))) {
+		return 29;
+	}
+	return DAYS[month - 1];
+}
+
+bool library_stats_query_overview(library_stats_overview_t *out) {
+	if (!out) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+
+	pthread_mutex_lock(&db_lock);
+	if (!db_handle_live_locked()) {
+		pthread_mutex_unlock(&db_lock);
+		return false;
+	}
+
+	(void)stats_meta_ensure_locked(&out->tracking_start_day, &out->undated_seconds, &out->undated_plays);
+
+	sqlite3_stmt *stmt = NULL;
+	if (sqlite3_prepare_v2(db,
+						   "SELECT DISTINCT (day / 100) FROM LISTENING_STATS_DAILY"
+						   " WHERE day >= 19700101 AND (seconds > 0 OR plays > 0)"
+						   " ORDER BY 1 DESC LIMIT ?1",
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int(stmt, 1, LIBRARY_STATS_MAX_MONTHS);
+		while (sqlite3_step(stmt) == SQLITE_ROW && out->month_count < LIBRARY_STATS_MAX_MONTHS) {
+			out->months[out->month_count++] = sqlite3_column_int(stmt, 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+	for (int i = 0; i < out->month_count / 2; i++) {
+		int tmp = out->months[i];
+		out->months[i] = out->months[out->month_count - 1 - i];
+		out->months[out->month_count - 1 - i] = tmp;
+	}
+
+	stmt = NULL;
+	if (sqlite3_prepare_v2(db,
+						   "SELECT DISTINCT (day / 10000) FROM LISTENING_STATS_DAILY"
+						   " WHERE day >= 19700101 AND (seconds > 0 OR plays > 0)"
+						   " ORDER BY 1 DESC LIMIT ?1",
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int(stmt, 1, LIBRARY_STATS_MAX_YEARS);
+		while (sqlite3_step(stmt) == SQLITE_ROW && out->year_count < LIBRARY_STATS_MAX_YEARS) {
+			out->years[out->year_count++] = sqlite3_column_int(stmt, 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+	for (int i = 0; i < out->year_count / 2; i++) {
+		int tmp = out->years[i];
+		out->years[i] = out->years[out->year_count - 1 - i];
+		out->years[out->year_count - 1 - i] = tmp;
+	}
+	out->has_dated_data = out->month_count > 0;
+
+	// Lifetime Most Played summary from PLAY_COUNTS (indexed tracks, matching LIBRARY_LIST_MOST_PLAYED).
+	stmt = NULL;
+	if (sqlite3_prepare_v2(db,
+						   "SELECT COUNT(*), COALESCE(SUM(plays), 0) FROM PLAY_COUNTS"
+						   " WHERE " PLAYS_IN_INDEX,
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			out->lifetime_total_tracks = sqlite3_column_int(stmt, 0);
+			out->lifetime_total_plays = sqlite3_column_int64(stmt, 1);
+		}
+		sqlite3_finalize(stmt);
+	}
+
+	stmt = NULL;
+	if (sqlite3_prepare_v2(
+			db,
+			"SELECT path, plays,"
+			" (SELECT m.name FROM MEDIA_TABLE m WHERE m.path = PLAY_COUNTS.path LIMIT 1),"
+			" (SELECT COALESCE(NULLIF(m.artist, ''), m.album_artist) FROM MEDIA_TABLE m WHERE m.path = PLAY_COUNTS.path LIMIT 1),"
+			" (SELECT m.album FROM MEDIA_TABLE m WHERE m.path = PLAY_COUNTS.path LIMIT 1)"
+			" FROM PLAY_COUNTS WHERE " PLAYS_IN_INDEX " ORDER BY " PLAYS_ORDER " LIMIT ?1",
+			-1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int(stmt, 1, LIBRARY_STATS_TOP_TRACKS_MAX);
+		while (sqlite3_step(stmt) == SQLITE_ROW && out->lifetime_top_count < LIBRARY_STATS_TOP_TRACKS_MAX) {
+			library_stats_track_row_t *row = &out->lifetime_top[out->lifetime_top_count++];
+			const char *path = (const char *)sqlite3_column_text(stmt, 0);
+			const char *title = (const char *)sqlite3_column_text(stmt, 2);
+			const char *artist = (const char *)sqlite3_column_text(stmt, 3);
+			const char *album = (const char *)sqlite3_column_text(stmt, 4);
+			snprintf(row->path, sizeof(row->path), "%s", path ? path : "");
+			row->plays = sqlite3_column_int64(stmt, 1);
+			trim_copy(title, row->title, sizeof(row->title));
+			if (!row->title[0]) {
+				fallback_stem_from_path(row->path, row->title, sizeof(row->title));
+			}
+			trim_copy(artist, row->artist, sizeof(row->artist));
+			trim_copy(album, row->album, sizeof(row->album));
+		}
+		sqlite3_finalize(stmt);
+	}
+
+	int top_n = out->lifetime_top_count;
+	pthread_mutex_unlock(&db_lock);
+
+	for (int i = 0; i < top_n; i++) {
+		out->lifetime_top[i].available = physical_path_available(out->lifetime_top[i].path);
+	}
+	return true;
+}
+
+typedef struct {
+	char *buf;
+	size_t used;
+	size_t cap;
+} stats_str_pool_t;
+
+static uint32_t stats_pool_intern(stats_str_pool_t *p, const char *s) {
+	if (!s || !s[0]) {
+		return 0;
+	}
+	if (p->used == 0) {
+		p->cap = 16384;
+		p->buf = malloc(p->cap);
+		if (!p->buf) {
+			p->cap = 0;
+			return 0;
+		}
+		p->buf[0] = '\0';
+		p->used = 1;
+	}
+	size_t len = strlen(s) + 1;
+	if (p->used + len > p->cap) {
+		size_t ncap = p->cap ? p->cap * 2 : 16384;
+		while (ncap < p->used + len) {
+			ncap *= 2;
+		}
+		char *nbuf = realloc(p->buf, ncap);
+		if (!nbuf) {
+			return 0;
+		}
+		p->buf = nbuf;
+		p->cap = ncap;
+	}
+	uint32_t off = (uint32_t)p->used;
+	memcpy(p->buf + off, s, len);
+	p->used += len;
+	return off;
+}
+
+static inline const char *stats_pool_str(const stats_str_pool_t *p, uint32_t off) {
+	return (p->buf && off > 0 && off < p->used) ? (p->buf + off) : "";
+}
+
+static uint32_t fnv1a_nocase_ascii(const char *s) {
+	uint32_t h = 2166136261u;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		unsigned char c = *p;
+		if (c >= 'A' && c <= 'Z') {
+			c = (unsigned char)(c + ('a' - 'A'));
+		}
+		h = (h ^ c) * 16777619u;
+	}
+	return h ? h : 1u;
+}
+
+typedef struct {
+	uint32_t hash;
+	uint32_t akey_off;
+	uint32_t disp_off;
+	uint32_t sample_path_off;
+	int64_t seconds;
+	int64_t plays;
+} stats_artist_entry_t;
+
+typedef struct {
+	stats_artist_entry_t *entries;
+	uint32_t *buckets; // stores index + 1 into entries, or 0 for empty
+	size_t count;
+	size_t entry_cap;
+	size_t bucket_cap; // power of two
+} stats_artist_map_t;
+
+static int stats_artist_upsert(stats_artist_map_t *m, stats_str_pool_t *pool, const char *akey, const char *disp,
+							   const char *path, int64_t sec, int64_t pl) {
+	if (m->bucket_cap == 0) {
+		// Capacities are set only once both arrays exist: a failed first
+		// allocation must leave the map looking empty, so the next call tries
+		// again instead of probing through NULL.
+		m->buckets = calloc(128, sizeof(*m->buckets));
+		m->entries = calloc(64, sizeof(*m->entries));
+		if (!m->buckets || !m->entries) {
+			free(m->buckets);
+			free(m->entries);
+			m->buckets = NULL;
+			m->entries = NULL;
+			return -1;
+		}
+		m->bucket_cap = 128;
+		m->entry_cap = 64;
+	} else if ((m->count + 1) * 10 >= m->bucket_cap * 7) {
+		size_t nbcap = m->bucket_cap * 2;
+		uint32_t *nb = calloc(nbcap, sizeof(*nb));
+		if (!nb) {
+			return -1;
+		}
+		size_t mask = nbcap - 1;
+		for (size_t i = 0; i < m->count; i++) {
+			size_t slot = m->entries[i].hash & mask;
+			while (nb[slot] != 0) {
+				slot = (slot + 1) & mask;
+			}
+			nb[slot] = (uint32_t)(i + 1);
+		}
+		free(m->buckets);
+		m->buckets = nb;
+		m->bucket_cap = nbcap;
+	}
+
+	uint32_t h = fnv1a(akey, 2166136261u);
+	if (h == 0) {
+		h = 1u;
+	}
+	size_t mask = m->bucket_cap - 1;
+	size_t slot = h & mask;
+	while (m->buckets[slot] != 0) {
+		uint32_t idx = m->buckets[slot] - 1;
+		stats_artist_entry_t *e = &m->entries[idx];
+		if (e->hash == h && strcmp(stats_pool_str(pool, e->akey_off), akey) == 0) {
+			if (sec > 0) {
+				e->seconds += sec;
+				e->plays += pl;
+				if (disp[0] && strcmp(disp, stats_pool_str(pool, e->disp_off)) < 0) {
+					e->disp_off = stats_pool_intern(pool, disp);
+				}
+				if (path[0] && (!e->sample_path_off || strcmp(path, stats_pool_str(pool, e->sample_path_off)) < 0)) {
+					e->sample_path_off = stats_pool_intern(pool, path);
+				}
+			}
+			return (int)idx;
+		}
+		slot = (slot + 1) & mask;
+	}
+
+	if (m->count == m->entry_cap) {
+		size_t necap = m->entry_cap * 2;
+		stats_artist_entry_t *ne = realloc(m->entries, necap * sizeof(*ne));
+		if (!ne) {
+			return -1;
+		}
+		m->entries = ne;
+		m->entry_cap = necap;
+	}
+	uint32_t idx = (uint32_t)m->count++;
+	stats_artist_entry_t *e = &m->entries[idx];
+	e->hash = h;
+	e->akey_off = stats_pool_intern(pool, akey);
+	e->disp_off = stats_pool_intern(pool, disp);
+	e->sample_path_off = sec > 0 ? stats_pool_intern(pool, path) : 0;
+	e->seconds = sec > 0 ? sec : 0;
+	e->plays = sec > 0 ? pl : 0;
+	m->buckets[slot] = idx + 1;
+	return (int)idx;
+}
+
+typedef struct {
+	uint32_t hash;
+	uint32_t path_off;
+	uint32_t title_off;
+	uint32_t artist_off;
+	uint32_t album_off;
+	int artist_idx;
+	int64_t seconds;
+	int64_t plays;
+} stats_track_entry_t;
+
+typedef struct {
+	stats_track_entry_t *entries;
+	uint32_t *buckets;
+	size_t count;
+	size_t entry_cap;
+	size_t bucket_cap;
+} stats_track_map_t;
+
+static void stats_track_upsert(stats_track_map_t *m, stats_str_pool_t *pool, const char *path, const char *title,
+							   const char *artist, const char *album, int artist_idx, int64_t sec, int64_t pl) {
+	if (!path || !path[0]) {
+		return;
+	}
+	if (m->bucket_cap == 0) {
+		// Capacities are set only once both arrays exist: a failed first
+		// allocation must leave the map looking empty, so the next call tries
+		// again instead of probing through NULL.
+		m->buckets = calloc(256, sizeof(*m->buckets));
+		m->entries = calloc(128, sizeof(*m->entries));
+		if (!m->buckets || !m->entries) {
+			free(m->buckets);
+			free(m->entries);
+			m->buckets = NULL;
+			m->entries = NULL;
+			return;
+		}
+		m->bucket_cap = 256;
+		m->entry_cap = 128;
+	} else if ((m->count + 1) * 10 >= m->bucket_cap * 7) {
+		size_t nbcap = m->bucket_cap * 2;
+		uint32_t *nb = calloc(nbcap, sizeof(*nb));
+		if (!nb) {
+			return;
+		}
+		size_t mask = nbcap - 1;
+		for (size_t i = 0; i < m->count; i++) {
+			size_t slot = m->entries[i].hash & mask;
+			while (nb[slot] != 0) {
+				slot = (slot + 1) & mask;
+			}
+			nb[slot] = (uint32_t)(i + 1);
+		}
+		free(m->buckets);
+		m->buckets = nb;
+		m->bucket_cap = nbcap;
+	}
+
+	uint32_t h = fnv1a_nocase_ascii(path);
+	size_t mask = m->bucket_cap - 1;
+	size_t slot = h & mask;
+	while (m->buckets[slot] != 0) {
+		uint32_t idx = m->buckets[slot] - 1;
+		stats_track_entry_t *e = &m->entries[idx];
+		if (e->hash == h && strcasecmp(stats_pool_str(pool, e->path_off), path) == 0) {
+			e->seconds += sec;
+			e->plays += pl;
+			if (title[0]) {
+				e->title_off = stats_pool_intern(pool, title);
+			}
+			if (artist[0]) {
+				e->artist_off = stats_pool_intern(pool, artist);
+			}
+			if (album[0]) {
+				e->album_off = stats_pool_intern(pool, album);
+			}
+			if (artist_idx >= 0) {
+				e->artist_idx = artist_idx;
+			}
+			return;
+		}
+		slot = (slot + 1) & mask;
+	}
+
+	if (m->count == m->entry_cap) {
+		size_t necap = m->entry_cap * 2;
+		stats_track_entry_t *ne = realloc(m->entries, necap * sizeof(*ne));
+		if (!ne) {
+			return;
+		}
+		m->entries = ne;
+		m->entry_cap = necap;
+	}
+	uint32_t idx = (uint32_t)m->count++;
+	stats_track_entry_t *e = &m->entries[idx];
+	e->hash = h;
+	e->path_off = stats_pool_intern(pool, path);
+	e->title_off = title[0] ? stats_pool_intern(pool, title) : 0;
+	e->artist_off = artist[0] ? stats_pool_intern(pool, artist) : 0;
+	e->album_off = album[0] ? stats_pool_intern(pool, album) : 0;
+	e->artist_idx = artist_idx;
+	e->seconds = sec;
+	e->plays = pl;
+	m->buckets[slot] = idx + 1;
+}
+
+static bool stats_artist_better(const stats_str_pool_t *pool, const stats_artist_entry_t *a,
+								const stats_artist_entry_t *b) {
+	if (a->seconds != b->seconds) {
+		return a->seconds > b->seconds;
+	}
+	if (a->plays != b->plays) {
+		return a->plays > b->plays;
+	}
+	return strcmp(stats_pool_str(pool, a->akey_off), stats_pool_str(pool, b->akey_off)) < 0;
+}
+
+static bool stats_track_repeat_better(const stats_str_pool_t *pool, const stats_track_entry_t *a,
+									  const stats_track_entry_t *b) {
+	if (a->plays != b->plays) {
+		return a->plays > b->plays;
+	}
+	if (a->seconds != b->seconds) {
+		return a->seconds > b->seconds;
+	}
+	return strcasecmp(stats_pool_str(pool, a->path_off), stats_pool_str(pool, b->path_off)) < 0;
+}
+
+static bool stats_track_art_better(const stats_str_pool_t *pool, const stats_track_entry_t *a,
+								   const stats_track_entry_t *b) {
+	if (a->seconds != b->seconds) {
+		return a->seconds > b->seconds;
+	}
+	if (a->plays != b->plays) {
+		return a->plays > b->plays;
+	}
+	return strcasecmp(stats_pool_str(pool, a->path_off), stats_pool_str(pool, b->path_off)) < 0;
+}
+
+static void stats_flush_day_bucket(library_stats_period_t *out, library_stats_period_kind_t kind, int month_days,
+								   int day, int64_t day_sec, int64_t day_pl) {
+	if (day <= 0) {
+		return;
+	}
+	if (day_pl > 0) {
+		out->total_plays += day_pl;
+	}
+	if (day_sec <= 0) {
+		return;
+	}
+	out->total_seconds += day_sec;
+	out->listening_days++;
+	if (day_sec > out->busiest_day_seconds) {
+		out->busiest_day = day;
+		out->busiest_day_seconds = day_sec;
+		out->busiest_day_tied = false;
+	} else if (day_sec == out->busiest_day_seconds) {
+		out->busiest_day_tied = true;
+	}
+
+	int bidx = -1;
+	if (kind == LIBRARY_STATS_PERIOD_MONTH) {
+		int dom = day % 100;
+		if (dom >= 1 && dom <= month_days) {
+			bidx = (dom - 1) / 7;
+			if (bidx >= out->bucket_count) {
+				bidx = out->bucket_count - 1;
+			}
+		}
+	} else {
+		int m = (day / 100) % 100;
+		if (m >= 1 && m <= 12) {
+			bidx = m - 1;
+		}
+	}
+	if (bidx >= 0 && bidx < out->bucket_count) {
+		out->buckets[bidx].seconds += day_sec;
+	}
+}
+
+bool library_stats_query_period(library_stats_period_kind_t kind, int period_key, library_stats_period_t *out) {
+	if (!out) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+	out->kind = kind;
+	out->period_key = period_key;
+
+	int year = 0, month = 0, month_days = 0;
+	if (kind == LIBRARY_STATS_PERIOD_MONTH) {
+		year = period_key / 100;
+		month = period_key % 100;
+		if (year < 1970 || year > 9999 || month < 1 || month > 12) {
+			return false;
+		}
+		month_days = stats_days_in_month(year, month);
+		out->period_start_day = period_key * 100 + 1;
+		out->period_end_day = period_key * 100 + month_days;
+	} else if (kind == LIBRARY_STATS_PERIOD_YEAR) {
+		year = period_key;
+		if (year < 1970 || year > 9999) {
+			return false;
+		}
+		out->period_start_day = year * 10000 + 101;
+		out->period_end_day = year * 10000 + 1231;
+	} else {
+		return false;
+	}
+
+	pthread_mutex_lock(&db_lock);
+	if (!db_handle_live_locked()) {
+		pthread_mutex_unlock(&db_lock);
+		return false;
+	}
+
+	(void)stats_meta_ensure_locked(&out->tracking_start_day, NULL, NULL);
+	if (out->tracking_start_day > out->period_start_day && out->tracking_start_day <= out->period_end_day) {
+		out->partial_coverage = true;
+	}
+
+	if (kind == LIBRARY_STATS_PERIOD_MONTH) {
+		int span_starts[5] = {1, 8, 15, 22, 29};
+		out->bucket_count = month_days > 28 ? 5 : 4;
+		for (int b = 0; b < out->bucket_count; b++) {
+			int s = span_starts[b];
+			int e = (b < 4) ? (s + 6) : month_days;
+			int first_day = period_key * 100 + s;
+			int last_day = period_key * 100 + e;
+			out->buckets[b].start_num = s;
+			out->buckets[b].end_num = e;
+			out->buckets[b].partial = (e - s + 1 < 7) ||
+									  (out->tracking_start_day > first_day && out->tracking_start_day <= last_day);
+		}
+	} else {
+		out->bucket_count = 12;
+		for (int m = 1; m <= 12; m++) {
+			int first_day = year * 10000 + m * 100 + 1;
+			int last_day = year * 10000 + m * 100 + stats_days_in_month(year, m);
+			out->buckets[m - 1].start_num = m;
+			out->buckets[m - 1].end_num = m;
+			out->buckets[m - 1].partial =
+				(out->tracking_start_day > first_day && out->tracking_start_day <= last_day);
+		}
+	}
+
+	// Single sequential PK-ordered scan (PRIMARY KEY(day, path)): zero SQLite
+	// GROUP BY / ORDER BY temporary B-trees, zero scratch files on the card!
+	stats_str_pool_t pool = {0};
+	stats_artist_map_t artist_map = {0};
+	stats_track_map_t track_map = {0};
+
+	int cur_day = 0;
+	int64_t cur_day_sec = 0;
+	int64_t cur_day_pl = 0;
+	char last_raw_artist[256] = {0};
+	char last_folded_akey[LIBRARY_SORT_KEY_MAX] = {0};
+
+	sqlite3_stmt *stmt = NULL;
+	if (sqlite3_prepare_v2(db,
+						   "SELECT day, path, seconds, plays, title, artist, album"
+						   " FROM LISTENING_STATS_DAILY"
+						   " WHERE day >= ?1 AND day <= ?2"
+						   " ORDER BY day ASC",
+						   -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int(stmt, 1, out->period_start_day);
+		sqlite3_bind_int(stmt, 2, out->period_end_day);
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			int d = sqlite3_column_int(stmt, 0);
+			const char *raw_path = (const char *)sqlite3_column_text(stmt, 1);
+			int64_t sec = sqlite3_column_int64(stmt, 2);
+			int64_t pl = sqlite3_column_int64(stmt, 3);
+			const char *raw_title = (const char *)sqlite3_column_text(stmt, 4);
+			const char *raw_artist = (const char *)sqlite3_column_text(stmt, 5);
+			const char *raw_album = (const char *)sqlite3_column_text(stmt, 6);
+
+			if (sec < 0) {
+				sec = 0;
+			}
+			if (pl < 0) {
+				pl = 0;
+			}
+			if (d != cur_day) {
+				stats_flush_day_bucket(out, kind, month_days, cur_day, cur_day_sec, cur_day_pl);
+				cur_day = d;
+				cur_day_sec = 0;
+				cur_day_pl = 0;
+			}
+			cur_day_sec += sec;
+			cur_day_pl += pl;
+
+			char ctitle[256], cartist[256], calbum[256];
+			trim_copy(raw_title, ctitle, sizeof(ctitle));
+			trim_copy(raw_artist, cartist, sizeof(cartist));
+			trim_copy(raw_album, calbum, sizeof(calbum));
+
+			int aidx = -1;
+			if (cartist[0]) {
+				if (strcmp(cartist, last_raw_artist) != 0) {
+					snprintf(last_raw_artist, sizeof(last_raw_artist), "%s", cartist);
+					fold_text(cartist, last_folded_akey, sizeof(last_folded_akey));
+				}
+				if (last_folded_akey[0]) {
+					aidx = stats_artist_upsert(&artist_map, &pool, last_folded_akey, cartist,
+											   raw_path ? raw_path : "", sec, pl);
+				}
+			}
+			if (raw_path && raw_path[0]) {
+				stats_track_upsert(&track_map, &pool, raw_path, ctitle, cartist, calbum, aidx, sec, pl);
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	stats_flush_day_bucket(out, kind, month_days, cur_day, cur_day_sec, cur_day_pl);
+
+	out->total_minutes = (int)((out->total_seconds + 30) / 60);
+	for (int b = 0; b < out->bucket_count; b++) {
+		out->buckets[b].minutes = (int)((out->buckets[b].seconds + 30) / 60);
+		if (out->buckets[b].minutes > out->max_bucket_minutes) {
+			out->max_bucket_minutes = out->buckets[b].minutes;
+		}
+	}
+
+	// Pick top artist and runner-up (seconds > 0)
+	int best_a = -1, second_a = -1;
+	for (size_t i = 0; i < artist_map.count; i++) {
+		const stats_artist_entry_t *e = &artist_map.entries[i];
+		if (e->seconds <= 0 || !e->akey_off || !e->disp_off) {
+			continue;
+		}
+		if (best_a < 0 || stats_artist_better(&pool, e, &artist_map.entries[best_a])) {
+			second_a = best_a;
+			best_a = (int)i;
+		} else if (second_a < 0 || stats_artist_better(&pool, e, &artist_map.entries[second_a])) {
+			second_a = (int)i;
+		}
+	}
+
+	int chosen_artists[2] = {best_a, second_a};
+	for (int a = 0; a < 2; a++) {
+		if (chosen_artists[a] < 0) {
+			continue;
+		}
+		const stats_artist_entry_t *e = &artist_map.entries[chosen_artists[a]];
+		library_stats_artist_t *dst = (a == 0) ? &out->top_artist : &out->runner_up_artist;
+		snprintf(dst->name, sizeof(dst->name), "%s", stats_pool_str(&pool, e->disp_off));
+		snprintf(dst->art_path, sizeof(dst->art_path), "%s", stats_pool_str(&pool, e->sample_path_off));
+		dst->seconds = e->seconds;
+		dst->minutes = (int)((e->seconds + 30) / 60);
+		dst->plays = e->plays;
+		dst->share_pct =
+			out->total_seconds > 0 ? (int)((e->seconds * 100 + out->total_seconds / 2) / out->total_seconds) : 0;
+		if (dst->share_pct > 100) {
+			dst->share_pct = 100;
+		}
+		if (a == 0) {
+			out->has_top_artist = dst->name[0] != '\0';
+		} else {
+			out->has_runner_up = dst->name[0] != '\0';
+		}
+	}
+
+	// Pick top 5 On Repeat tracks (plays > 0) and top 4 candidate tracks for top artist art
+	int top_rep_idx[LIBRARY_STATS_TOP_TRACKS_MAX];
+	int top_rep_n = 0;
+	int top_art_idx[4];
+	int top_art_n = 0;
+
+	for (size_t i = 0; i < track_map.count; i++) {
+		const stats_track_entry_t *t = &track_map.entries[i];
+		if (t->plays > 0) {
+			int pos = top_rep_n;
+			if (pos < LIBRARY_STATS_TOP_TRACKS_MAX) {
+				top_rep_n++;
+			} else if (!stats_track_repeat_better(&pool, t, &track_map.entries[top_rep_idx[pos - 1]])) {
+				pos = -1;
+			} else {
+				pos = LIBRARY_STATS_TOP_TRACKS_MAX - 1;
+			}
+			if (pos >= 0) {
+				while (pos > 0 && stats_track_repeat_better(&pool, t, &track_map.entries[top_rep_idx[pos - 1]])) {
+					top_rep_idx[pos] = top_rep_idx[pos - 1];
+					pos--;
+				}
+				top_rep_idx[pos] = (int)i;
+			}
+		}
+		if (best_a >= 0 && t->artist_idx == best_a) {
+			int pos = top_art_n;
+			if (pos < 4) {
+				top_art_n++;
+			} else if (!stats_track_art_better(&pool, t, &track_map.entries[top_art_idx[pos - 1]])) {
+				pos = -1;
+			} else {
+				pos = 3;
+			}
+			if (pos >= 0) {
+				while (pos > 0 && stats_track_art_better(&pool, t, &track_map.entries[top_art_idx[pos - 1]])) {
+					top_art_idx[pos] = top_art_idx[pos - 1];
+					pos--;
+				}
+				top_art_idx[pos] = (int)i;
+			}
+		}
+	}
+
+	out->top_artist_candidate_count = top_art_n;
+	for (int i = 0; i < top_art_n; i++) {
+		const char *p = stats_pool_str(&pool, track_map.entries[top_art_idx[i]].path_off);
+		if (i == 0) {
+			snprintf(out->top_artist.art_path, sizeof(out->top_artist.art_path), "%s", p);
+		}
+		snprintf(out->top_artist_candidates[i], sizeof(out->top_artist_candidates[0]), "%s", p);
+	}
+
+	out->top_track_count = top_rep_n;
+	for (int i = 0; i < top_rep_n; i++) {
+		const stats_track_entry_t *t = &track_map.entries[top_rep_idx[i]];
+		library_stats_track_row_t *row = &out->top_tracks[i];
+		snprintf(row->path, sizeof(row->path), "%s", stats_pool_str(&pool, t->path_off));
+		row->plays = t->plays;
+		row->seconds = t->seconds;
+		snprintf(row->title, sizeof(row->title), "%s", stats_pool_str(&pool, t->title_off));
+		snprintf(row->artist, sizeof(row->artist), "%s", stats_pool_str(&pool, t->artist_off));
+		snprintf(row->album, sizeof(row->album), "%s", stats_pool_str(&pool, t->album_off));
+	}
+
+	free(artist_map.buckets);
+	free(artist_map.entries);
+	free(track_map.buckets);
+	free(track_map.entries);
+	free(pool.buf);
+
+	sqlite3_stmt *live_stmt = NULL;
+	sqlite3_prepare_v2(db,
+					   "SELECT name, COALESCE(NULLIF(artist, ''), album_artist), album"
+					   " FROM MEDIA_TABLE WHERE path = ?1 LIMIT 1",
+					   -1, &live_stmt, NULL);
+	for (int i = 0; i < out->top_track_count; i++) {
+		library_stats_track_row_t *row = &out->top_tracks[i];
+		if (live_stmt) {
+			sqlite3_reset(live_stmt);
+			sqlite3_bind_text(live_stmt, 1, row->path, -1, SQLITE_TRANSIENT);
+			if (sqlite3_step(live_stmt) == SQLITE_ROW) {
+				char live_title[256], live_artist[256], live_album[256];
+				trim_copy((const char *)sqlite3_column_text(live_stmt, 0), live_title, sizeof(live_title));
+				trim_copy((const char *)sqlite3_column_text(live_stmt, 1), live_artist, sizeof(live_artist));
+				trim_copy((const char *)sqlite3_column_text(live_stmt, 2), live_album, sizeof(live_album));
+				if (live_title[0]) {
+					snprintf(row->title, sizeof(row->title), "%s", live_title);
+				}
+				if (live_artist[0]) {
+					snprintf(row->artist, sizeof(row->artist), "%s", live_artist);
+				}
+				if (live_album[0]) {
+					snprintf(row->album, sizeof(row->album), "%s", live_album);
+				}
+			}
+		}
+		if (!row->title[0]) {
+			fallback_stem_from_path(row->path, row->title, sizeof(row->title));
+		}
+	}
+	sqlite3_finalize(live_stmt);
+
+	out->valid = true;
+	int top_n = out->top_track_count;
+	pthread_mutex_unlock(&db_lock);
+
+	for (int i = 0; i < top_n; i++) {
+		out->top_tracks[i].available = physical_path_available(out->top_tracks[i].path);
+	}
+	return true;
+}
+
+bool library_test_seed_track(const char *path, const char *name, const char *artist, const char *album_artist,
+							 const char *album) {
+	if (!path || !path[0]) {
+		return false;
+	}
+	pthread_mutex_lock(&db_lock);
+	bool ok = false;
+	if (db_handle_live_locked()) {
+		char sk[LIBRARY_SORT_KEY_MAX];
+		char akey[ALBUM_KEY_MAX];
+		const char *eff_name = name ? name : "";
+		const char *eff_artist = artist ? artist : "";
+		const char *eff_aa = (album_artist && album_artist[0]) ? album_artist : eff_artist;
+		const char *eff_album = album ? album : "";
+		library_sort_key(eff_name, sk, sizeof(sk));
+		album_key(eff_aa, path, akey, sizeof(akey));
+
+		sqlite3_stmt *del = NULL;
+		if (sqlite3_prepare_v2(db, "DELETE FROM MEDIA_TABLE WHERE path = ?1", -1, &del, NULL) == SQLITE_OK) {
+			sqlite3_bind_text(del, 1, path, -1, SQLITE_TRANSIENT);
+			sqlite3_step(del);
+			sqlite3_finalize(del);
+		}
+		int next_id = count_rows("SELECT COALESCE(MAX(id), 0) + 1 FROM MEDIA_TABLE");
+		sqlite3_stmt *ins = NULL;
+		if (sqlite3_prepare_v2(db,
+							   "INSERT INTO MEDIA_TABLE(id, path, name, album, artist, album_artist, cue_id, sortkey,"
+							   " disc, dis_id, album_key)"
+							   " VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, 1, ?1, ?8)",
+							   -1, &ins, NULL) == SQLITE_OK) {
+			sqlite3_bind_int(ins, 1, next_id);
+			sqlite3_bind_text(ins, 2, path, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(ins, 3, eff_name, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(ins, 4, eff_album, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(ins, 5, eff_artist, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(ins, 6, eff_aa, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(ins, 7, sk, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(ins, 8, akey, -1, SQLITE_TRANSIENT);
+			ok = sqlite3_step(ins) == SQLITE_DONE;
+			sqlite3_finalize(ins);
+		}
+		if (ok) {
+			bump_generation(GEN_MEDIA);
+		}
+	}
+	pthread_mutex_unlock(&db_lock);
+	return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Smart Mixes
+// ---------------------------------------------------------------------------
+//
+// Each mix is one bounded query over the index -- no walk of the card -- that
+// over-fetches a candidate pool, then keeps up to `max_tracks` unique paths
+// whose files are still there. Ties and shuffles use a hash of the rowid and
+// the caller's seed instead of RANDOM(), so a given seed always deals the same
+// mix and a fresh seed deals a fresh one.
+
+// rowid XOR seed (SQLite has no XOR: a|b - a&b), through a multiplicative
+// hash, keeping twenty well-mixed middle bits. Adding the seed instead would
+// only rotate every value by the same amount and barely reorder anything.
+#define SMART_MIX_HASH "((((m.rowid | ?1) - (m.rowid & ?1)) * 2654435761 >> 12) & 1048575)"
+#define SMART_MIX_LOSSLESS "(0, 2, 7, 8, 9)" // WAV, FLAC, WavPack, ALAC, APE
+#define SMART_MIX_POOL 240
+
+typedef struct {
+	char *path;
+	char *artist;
+} smart_row_t;
+
+// The file behind a path exists: for a track of a cue sheet, the sheet does.
+static bool smart_mix_playable(const char *path) {
+	char real[512];
+	cue_split_path(path, real, sizeof(real));
+	struct stat st;
+	return real[0] && stat(real, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static const char *smart_mix_sql(library_smart_mix_t kind) {
+	switch (kind) {
+	case LIBRARY_SMART_MIX_RECENT:
+		return "SELECT m.path, m.artist FROM MEDIA_TABLE m ORDER BY m." TRACK_ORDER_ADDED " DESC, m.rowid DESC"
+			   " LIMIT ?2";
+	case LIBRARY_SMART_MIX_REDISCOVER:
+		// p.path on the left: the comparison takes PLAY_COUNTS' own collation,
+		// so its primary key serves the join rather than a scan per track.
+		return "SELECT m.path, m.artist FROM MEDIA_TABLE m LEFT JOIN PLAY_COUNTS p ON p.path = m.path"
+			   " ORDER BY COALESCE(p.plays, 0), " SMART_MIX_HASH " LIMIT ?2";
+	case LIBRARY_SMART_MIX_HIRES:
+		// DSD and hi-res lossless first; CD-quality lossless fills what is left.
+		return "SELECT m.path, m.artist FROM MEDIA_TABLE m"
+			   " WHERE m.format = 4 OR m.format IN " SMART_MIX_LOSSLESS
+			   " ORDER BY CASE WHEN m.format = 4 OR m.sample_rate > 48000 OR m.bit >= 24 THEN 0 ELSE 1 END, "
+			   SMART_MIX_HASH " LIMIT ?2";
+	case LIBRARY_SMART_MIX_INSTANT:
+		// Favourites float up the shuffle without crowding everything else out.
+		return "SELECT m.path, m.artist FROM MEDIA_TABLE m LEFT JOIN FAVOURITES f ON f.path = m.path"
+			   " ORDER BY " SMART_MIX_HASH " - CASE WHEN f.path IS NULL THEN 0 ELSE 524288 END LIMIT ?2";
+	default:
+		return NULL;
+	}
+}
+
+static bool smart_mix_taken(char **paths, int count, const char *path) {
+	for (int i = 0; i < count; i++) {
+		if (strcmp(paths[i], path) == 0) return true;
+	}
+	return false;
+}
+
+bool library_build_smart_mix(library_smart_mix_t kind, int max_tracks, uint32_t seed, char ***paths_out,
+							 int *count_out) {
+	if (paths_out) *paths_out = NULL;
+	if (count_out) *count_out = 0;
+	const char *sql = smart_mix_sql(kind);
+	if (!sql || !paths_out || !count_out) return false;
+	if (max_tracks < 1) max_tracks = 1;
+	if (max_tracks > LIBRARY_SMART_MIX_MAX) max_tracks = LIBRARY_SMART_MIX_MAX;
+	int pool_max = kind == LIBRARY_SMART_MIX_INSTANT ? SMART_MIX_POOL : max_tracks * 3;
+
+	smart_row_t *pool = calloc((size_t)pool_max, sizeof(*pool));
+	if (!pool) return false;
+	int pooled = 0;
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db_handle_live_locked() && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+		// 24 bits of seed: with a rowid below 2^24 the product stays under
+		// 2^56, clear of SQLite's switch to floating point on overflow.
+		if (kind != LIBRARY_SMART_MIX_RECENT) sqlite3_bind_int64(stmt, 1, (sqlite3_int64)(seed & 0xFFFFFFu));
+		sqlite3_bind_int(stmt, 2, pool_max);
+		while (pooled < pool_max && sqlite3_step(stmt) == SQLITE_ROW) {
+			const unsigned char *path = sqlite3_column_text(stmt, 0);
+			const unsigned char *artist = sqlite3_column_text(stmt, 1);
+			if (!path || !path[0]) continue;
+			pool[pooled].path = strdup((const char *)path);
+			pool[pooled].artist = strdup(artist ? (const char *)artist : "");
+			if (!pool[pooled].path || !pool[pooled].artist) {
+				free(pool[pooled].path);
+				free(pool[pooled].artist);
+				break;
+			}
+			pooled++;
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+
+	// The file checks run outside the lock: a slow card must not hold up the
+	// pages that are reading the index meanwhile.
+	char **out = calloc((size_t)max_tracks, sizeof(*out));
+	const char **dealt_artist = calloc((size_t)max_tracks, sizeof(*dealt_artist)); // borrowed from the pool
+	int filled = 0;
+	if (out && dealt_artist) {
+		// Instant Mix spreads artists out: on the first pass at most two tracks
+		// each and never two in a row; a second pass fills any gaps left.
+		int passes = kind == LIBRARY_SMART_MIX_INSTANT ? 2 : 1;
+		for (int pass = 0; pass < passes && filled < max_tracks; pass++) {
+			for (int i = 0; i < pooled && filled < max_tracks; i++) {
+				smart_row_t *r = &pool[i];
+				if (!r->path) continue;
+				if (passes == 2 && pass == 0 && r->artist[0]) {
+					int same = 0;
+					for (int j = 0; j < filled; j++) {
+						if (strcasecmp(dealt_artist[j], r->artist) == 0) same++;
+					}
+					if (same >= 2 || (filled > 0 && strcasecmp(dealt_artist[filled - 1], r->artist) == 0)) continue;
+				}
+				if (!smart_mix_taken(out, filled, r->path) && smart_mix_playable(r->path)) {
+					dealt_artist[filled] = r->artist;
+					out[filled++] = r->path;
+				} else {
+					free(r->path);
+				}
+				r->path = NULL; // dealt (owned by `out` now) or dropped: either way not offered again
+			}
+		}
+	}
+	free(dealt_artist);
+	for (int i = 0; i < pooled; i++) {
+		free(pool[i].path);
+		free(pool[i].artist);
+	}
+	free(pool);
+	if (!out || filled == 0) {
+		free(out);
+		return false;
+	}
+	*paths_out = out;
+	*count_out = filled;
+	return true;
+}
+
+void library_smart_mix_free(char **paths, int count) { library_queue_free(paths, count); }
+
+bool library_test_seed_track_ex(const char *path, const char *name, const char *artist, int format,
+								int sample_rate, int bits, int64_t added) {
+	if (!library_test_seed_track(path, name, artist, artist, "")) return false;
+	pthread_mutex_lock(&db_lock);
+	bool ok = false;
+	sqlite3_stmt *up = NULL;
+	if (db_handle_live_locked() &&
+		sqlite3_prepare_v2(db, "UPDATE MEDIA_TABLE SET format = ?2, sample_rate = ?3, bit = ?4, ctime = ?5 WHERE path = ?1",
+						   -1, &up, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(up, 1, path, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(up, 2, format);
+		sqlite3_bind_int(up, 3, sample_rate);
+		sqlite3_bind_int(up, 4, bits);
+		sqlite3_bind_int64(up, 5, (sqlite3_int64)added);
+		ok = sqlite3_step(up) == SQLITE_DONE;
+		sqlite3_finalize(up);
+	}
+	pthread_mutex_unlock(&db_lock);
+	return ok;
 }

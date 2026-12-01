@@ -322,6 +322,7 @@ static void tick_cb(lv_timer_t *t) {
 	playcount_playback_t counted = {
 		.playing = playing, .file = file, .position = position, .duration = duration, .skip = skip};
 	playcount_note_playback(&counted);
+	device_state_sync_listening_stats();
 
 	if (lastfm_active()) {
 		lastfm_playback_t now = {0};

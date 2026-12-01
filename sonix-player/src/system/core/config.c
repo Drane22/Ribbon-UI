@@ -265,23 +265,23 @@ bool config_store_save(config_store_t *store) {
 
 	fprintf(f, "# sonix_player settings. Rewritten by the player; hand edits are read back.\n");
 
-	// Grouped by section, in the order the sections first appear.
-	for (int i = 0; i < store->count; i++) {
-		bool section_started = false;
-		for (int j = 0; j < i; j++) {
-			if (strcmp(store->entries[j].section, store->entries[i].section) == 0) {
-				section_started = true;
-				break;
-			}
-		}
-		if (section_started) {
+	// Grouped by section, in the order the sections first appear. The distinct
+	// sections are gathered first (a few dozen), so the cost is entries x
+	// sections rather than entries squared -- this runs on the GUI thread.
+	// Entries are marked as written so each is visited once per pass at most.
+	unsigned char written[EBOOK_MAX_ENTRIES > CONFIG_MAX_ENTRIES ? EBOOK_MAX_ENTRIES : CONFIG_MAX_ENTRIES];
+	int count = store->count < (int)sizeof(written) ? store->count : (int)sizeof(written);
+	memset(written, 0, (size_t)count);
+	for (int i = 0; i < count; i++) {
+		if (written[i]) {
 			continue;
 		}
-
-		fprintf(f, "\n[%s]\n", store->entries[i].section);
-		for (int j = i; j < store->count; j++) {
-			if (strcmp(store->entries[j].section, store->entries[i].section) == 0) {
+		const char *section = store->entries[i].section;
+		fprintf(f, "\n[%s]\n", section);
+		for (int j = i; j < count; j++) {
+			if (!written[j] && strcmp(store->entries[j].section, section) == 0) {
 				fprintf(f, "%s = %s\n", store->entries[j].key, store->entries[j].value);
+				written[j] = 1;
 			}
 		}
 	}
