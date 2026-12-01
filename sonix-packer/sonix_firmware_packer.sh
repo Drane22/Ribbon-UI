@@ -258,14 +258,36 @@ require_target_elf "$PLAYER_BIN"
 ASSETS_DIR="$SCRIPT_DIR/assets"
 [ -d "$ASSETS_DIR" ] || die "there is no assets folder next to this script."
 
-# Rebuild the player on the exact R1 release that was tested on this board.
+# Rebuild the player on the exact Sonix v1.3.1 release that was tested on each board.
 # The kernel, modules, init, launcher, and recovery metadata come from that image.
-build_from_r1_release() (
+build_from_release() (
     export LC_ALL=C
-    local base="$1" work root resources assets size hash stamp
-    local expected=b78cb5a511b3c41245674f72ffb132b6bba987202b9f966738dcd1ffd76f7d7b
-    [ -f "$base" ] || die "Missing Sonix v1.3.1 R1 release image: $base"
-    work=$(mktemp -d "$SCRIPT_DIR/.r1-build.XXXXXX")
+    local model="$1" base="$2" work root resources assets size hash stamp
+    local expected model_dir verify_model out_name expected_dev max_rootfs
+    case "$model" in
+        r1)
+            expected=b78cb5a511b3c41245674f72ffb132b6bba987202b9f966738dcd1ffd76f7d7b
+            model_dir=R1
+            verify_model=r1
+            out_name=r1.upt
+            expected_dev="HiBy R1"
+            # Sector layout in the R1 recovery cloner: rootfs 0x580000..0x3280000.
+            max_rootfs=47185920
+            ;;
+        r3proii)
+            expected=afee07d48a1398a71094e118c29bc2220bf9b9ad300cdf5c4bdce71b34db5a3b
+            model_dir=R3PII
+            verify_model=r3proii
+            out_name=r3proii.upt
+            expected_dev="HiBy R3 Pro II"
+            max_rootfs=47185920
+            ;;
+        *)
+            die "Unsupported release base model: $model"
+            ;;
+    esac
+    [ -f "$base" ] || die "Missing Sonix v1.3.1 $model_dir release image: $base"
+    work=$(mktemp -d "$SCRIPT_DIR/.${verify_model}-build.XXXXXX")
     trap 'rm -rf "$work"' EXIT
     # Hash the same private copy we subsequently unpack.
     cp "$base" "$work/base.upt"
@@ -274,15 +296,16 @@ build_from_r1_release() (
     else
         hash=$(shasum -a 256 "$work/base.upt")
     fi
-    [ "${hash%% *}" = "$expected" ] || die "This build requires the published Sonix v1.3.1 R1 image."
-    step "Unpacking the verified R1 v1.3.1 release"
+    [ "${hash%% *}" = "$expected" ] || die "This build requires the published Sonix v1.3.1 $model_dir image."
+    step "Unpacking the verified $model_dir v1.3.1 release"
     "$SEVEN_ZIP" x -tiso "$work/base.upt" -o"$work/iso" -y >/dev/null
     local OTA_DIR="$work/iso/ota_v0"
     root="$work/root"
     cat "$OTA_DIR"/rootfs.squashfs.* > "$work/base.sq"
     unsquashfs -d "$root" "$work/base.sq" >/dev/null
+    grep -Fq "\"$expected_dev\"" "$root/$SYSTEM_INFO" || die "Base image $SYSTEM_INFO does not match $expected_dev."
     resources="$root/usr/resource/sonix"
-    assets="$ASSETS_DIR/R1/usr/resource/sonix"
+    assets="$ASSETS_DIR/$model_dir/usr/resource/sonix"
     install -m 755 "$PLAYER_BIN" "$root/usr/bin/sonix_player"
     install -m 755 "$SCRIPT_DIR/verify-upt.sh" "$root/usr/bin/sonix_verify_upt.sh"
     install -m 644 "$assets/fonts/"inter-*.ttf "$assets/fonts/INTER-LICENSE.txt" "$resources/fonts/"
@@ -290,17 +313,17 @@ build_from_r1_release() (
     install -m 644 "$assets/licenses/SCOWL.txt" "$resources/licenses/"
     install -m 644 "$assets/language/"*.ini "$resources/language/"
     install -d "$root/etc/boot-logo"
-    install -m 644 "$ASSETS_DIR/R1/etc/boot-logo/"*.jpeg "$root/etc/boot-logo/"
+    install -m 644 "$ASSETS_DIR/$model_dir/etc/boot-logo/"*.jpeg "$root/etc/boot-logo/"
     install -m 644 "$root/etc/boot-logo/dark-theme-blue.jpeg" "$root/etc/logo.jpeg"
+    rm -f "$root/usr/share/web/img/favicon-web.png" "$root/usr/share/web/img/logo-web.png"
     stamp=$(get_stamp "$PLAYER_BIN")
     sed_file 's/("build_version"[[:space:]]*:[[:space:]]*")[0-9]+/\1'"$stamp"'/' "$root/$SYSTEM_INFO"
     grep -Fq "\"$stamp\"" "$root/$SYSTEM_INFO" || die "Could not update the build stamp."
 
-    step "Repacking the R1 filesystem"
+    step "Repacking the $model_dir filesystem"
     mksquashfs "$root" "$work/new.sq" -comp lzo -b 131072 -all-root -noappend >/dev/null
     size=$(get_size "$work/new.sq")
-    # Sector layout in the R1 recovery cloner: rootfs 0x580000..0x3280000.
-    [ "$size" -le 47185920 ] || die "Root filesystem exceeds the R1 partition ($size bytes)."
+    [ "$size" -le "$max_rootfs" ] || die "Root filesystem exceeds the $model_dir partition ($size bytes)."
     hash=$(get_md5 "$work/new.sq")
     awk -v size="$size" -v sum="$hash" '
         /^img_name=/ { root=($0=="img_name=rootfs.squashfs") }
@@ -311,16 +334,20 @@ build_from_r1_release() (
     mv "$work/ota_update.in" "$OTA_DIR/ota_update.in"
     rm -f "$OTA_DIR"/ota_md5_rootfs.squashfs.* "$OTA_DIR"/rootfs.squashfs.*
     write_chunks rootfs.squashfs "$work/new.sq"
-    "$ISO_TOOL" -quiet -J -r -o "$work/r1.upt" "$work/iso"
-    "$SEVEN_ZIP" x -tiso "$work/r1.upt" -o"$work/check" -y >/dev/null
-    sh "$SCRIPT_DIR/verify-upt.sh" r1 "$work/check" --tree || die "Final R1 package failed verification."
-    mv -f "$work/r1.upt" "$SCRIPT_DIR/r1.upt"
-    say "    $SCRIPT_DIR/r1.upt (rootfs $size of 47185920 bytes)"
+    "$ISO_TOOL" -quiet -J -r -o "$work/$out_name" "$work/iso"
+    "$SEVEN_ZIP" x -tiso "$work/$out_name" -o"$work/check" -y >/dev/null
+    sh "$SCRIPT_DIR/verify-upt.sh" "$verify_model" "$work/check" --tree || die "Final $model_dir package failed verification."
+    mv -f "$work/$out_name" "$SCRIPT_DIR/$out_name"
+    say "    $SCRIPT_DIR/$out_name (rootfs $size of $max_rootfs bytes)"
 )
 
 if [ "$#" -gt 0 ]; then
-    [ "$#" = 2 ] && [ "$1" = --r1-base ] || die "Usage: $0 [--r1-base path/to/v1.3.1/r1.upt]"
-    build_from_r1_release "$2"
+    [ "$#" = 2 ] || die "Usage: $0 [--r1-base path/to/v1.3.1/r1.upt | --r3proii-base path/to/v1.3.1/r3proii.upt]"
+    case "$1" in
+        --r1-base)      build_from_release r1 "$2" ;;
+        --r3proii-base) build_from_release r3proii "$2" ;;
+        *) die "Usage: $0 [--r1-base path/to/v1.3.1/r1.upt | --r3proii-base path/to/v1.3.1/r3proii.upt]" ;;
+    esac
     exit
 fi
 

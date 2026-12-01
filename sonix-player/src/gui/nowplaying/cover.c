@@ -1742,6 +1742,17 @@ void cover_prefetch_player(const char *filepath, int cover_w, int cover_h) {
 	cover_free(&cover);
 }
 
+static void copy_cover_tones(const cover_image_t *src, cover_image_t *dst) {
+	dst->source_id = src->source_id;
+	dst->has_tone = src->has_tone;
+	dst->tone = src->tone;
+	dst->tone_luma = src->tone_luma;
+	dst->tone_light = src->tone_light;
+	dst->has_focal_tone = src->has_focal_tone;
+	dst->focal_tone = src->focal_tone;
+	dst->focal_luma = src->focal_luma;
+}
+
 bool cover_load_shared(const char *filepath, int player_w, int player_h, int size, cover_image_t *out) {
 	memset(out, 0, sizeof(*out));
 	if (!filepath || player_w <= 0 || player_h <= 0 || size <= 0) {
@@ -1786,18 +1797,16 @@ bool cover_load_shared(const char *filepath, int player_w, int player_h, int siz
 	ok = make_scaled(&raw, size, size, COVER_FIT_COVER, out);
 	raw_free(&raw);
 	if (ok) {
-		out->source_id = tones.source_id;
-		out->has_tone = tones.has_tone;
-		out->tone = tones.tone;
-		out->tone_luma = tones.tone_luma;
-		out->tone_light = tones.tone_light;
+		copy_cover_tones(&tones, out);
 	}
 	return ok;
 }
 
-bool cover_load_carousel(const char *filepath, int player_w, int player_h, int preview_box, cover_image_t *out) {
-	memset(out, 0, sizeof(*out));
-	if (!filepath || player_w <= 0 || player_h <= 0 || preview_box <= 0) {
+bool cover_load_carousel_pair(const char *filepath, int player_w, int player_h, int preview_box,
+							  cover_image_t *peek_out, cover_image_t *hero_out) {
+	if (peek_out) memset(peek_out, 0, sizeof(*peek_out));
+	if (hero_out) memset(hero_out, 0, sizeof(*hero_out));
+	if (!filepath || player_w <= 0 || player_h <= 0 || preview_box <= 0 || !peek_out) {
 		return false;
 	}
 
@@ -1821,26 +1830,45 @@ bool cover_load_carousel(const char *filepath, int player_w, int player_h, int p
 	cover_tone_attach(keyed ? id : 0, &big);
 
 	if ((int)big.dsc.header.w <= preview_box && (int)big.dsc.header.h <= preview_box) {
-		*out = big;
+		if (hero_out) {
+			size_t bytes = (size_t)big.dsc.data_size;
+			uint8_t *dup = bytes ? malloc(bytes) : NULL;
+			if (dup) {
+				memcpy(dup, big.pixels, bytes);
+				*hero_out = big;
+				hero_out->pixels = dup;
+				hero_out->dsc.data = dup;
+			}
+		}
+		*peek_out = big;
+		peek_out->dsc.data = peek_out->pixels;
 		return true;
 	}
+
 	raw_image_t raw;
 	bool ok = raw_from_cover(&big, &raw);
-	cover_image_t tones = big;
-	cover_free(&big);
 	if (!ok) {
+		cover_free(&big);
 		return false;
 	}
-	ok = make_scaled(&raw, preview_box, preview_box, COVER_FIT_PLAYER, out);
+	ok = make_scaled(&raw, preview_box, preview_box, COVER_FIT_PLAYER, peek_out);
 	raw_free(&raw);
-	if (ok) {
-		out->source_id = tones.source_id;
-		out->has_tone = tones.has_tone;
-		out->tone = tones.tone;
-		out->tone_luma = tones.tone_luma;
-		out->tone_light = tones.tone_light;
+	if (!ok) {
+		cover_free(&big);
+		return false;
 	}
-	return ok;
+	copy_cover_tones(&big, peek_out);
+	if (hero_out) {
+		*hero_out = big;
+		hero_out->dsc.data = hero_out->pixels;
+	} else {
+		cover_free(&big);
+	}
+	return true;
+}
+
+bool cover_load_carousel(const char *filepath, int player_w, int player_h, int preview_box, cover_image_t *out) {
+	return cover_load_carousel_pair(filepath, player_w, player_h, preview_box, out, NULL);
 }
 
 bool cover_scaled_copy(const cover_image_t *src, int size, cover_image_t *out) {
@@ -1852,11 +1880,38 @@ bool cover_scaled_copy(const cover_image_t *src, int size, cover_image_t *out) {
 	bool ok = make_scaled(&raw, size, size, COVER_FIT_COVER, out);
 	raw_free(&raw);
 	if (ok) {
-		out->source_id = src->source_id;
-		out->has_tone = src->has_tone;
-		out->tone = src->tone;
-		out->tone_luma = src->tone_luma;
-		out->tone_light = src->tone_light;
+		copy_cover_tones(src, out);
+	}
+	return ok;
+}
+
+bool cover_scaled_copy_player(const cover_image_t *src, int box_w, int box_h, cover_image_t *out) {
+	memset(out, 0, sizeof(*out));
+	if (!src || !src->pixels || box_w <= 0 || box_h <= 0) {
+		return false;
+	}
+	int sw = (int)src->dsc.header.w;
+	int sh = (int)src->dsc.header.h;
+	if (sw <= box_w && sh <= box_h) {
+		size_t bytes = (size_t)src->dsc.data_size;
+		uint8_t *dup = bytes ? malloc(bytes) : NULL;
+		if (!dup) {
+			return false;
+		}
+		memcpy(dup, src->pixels, bytes);
+		*out = *src;
+		out->pixels = dup;
+		out->dsc.data = dup;
+		return true;
+	}
+	raw_image_t raw;
+	if (!raw_from_cover(src, &raw)) {
+		return false;
+	}
+	bool ok = make_scaled(&raw, box_w, box_h, COVER_FIT_PLAYER, out);
+	raw_free(&raw);
+	if (ok) {
+		copy_cover_tones(src, out);
 	}
 	return ok;
 }
@@ -2882,29 +2937,83 @@ static void cover_tone_store(uint64_t id, const cover_image_t *img) {
 	pthread_mutex_unlock(&thumb_db_lock);
 }
 
+static void cover_focal_tone_key(char *out, size_t out_size, uint64_t id) {
+	snprintf(out, out_size, "f%016llx|0|%d", (unsigned long long)id, COVER_TONE_EPOCH);
+}
+
+static bool cover_focal_tone_load(uint64_t id, cover_image_t *img) {
+	char key[64];
+	cover_focal_tone_key(key, sizeof(key), id);
+	bool hit = false;
+	pthread_mutex_lock(&thumb_db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (thumb_db && sqlite3_prepare_v2(thumb_db, "SELECT tone, luma FROM cover_colours WHERE key = ?1", -1,
+									   &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			img->focal_tone = (uint32_t)sqlite3_column_int64(stmt, 0);
+			img->focal_luma = (int16_t)sqlite3_column_int(stmt, 1);
+			img->has_focal_tone = true;
+			hit = true;
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&thumb_db_lock);
+	return hit;
+}
+
+static void cover_focal_tone_store(uint64_t id, const cover_image_t *img) {
+	char key[64];
+	cover_focal_tone_key(key, sizeof(key), id);
+	pthread_mutex_lock(&thumb_db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (thumb_db && sqlite3_prepare_v2(thumb_db,
+									   "INSERT OR REPLACE INTO cover_colours(key, tone, luma, light) VALUES(?1, ?2, ?3, 0)",
+									   -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+		sqlite3_bind_int64(stmt, 2, img->focal_tone);
+		sqlite3_bind_int(stmt, 3, img->focal_luma);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&thumb_db_lock);
+}
+
 // Fills in the colour of `img`: read back under `id`, or worked out from the
 // picture and written down. An id of 0 is a picture the id does not describe,
 // whose colour is worked out and not kept.
 static void cover_tone_attach(uint64_t id, cover_image_t *img) {
 	img->source_id = id;
 	img->has_tone = false;
+	img->has_focal_tone = false;
 	if (!img->pixels) {
 		return;
 	}
-	if (id && cover_tone_load(id, img)) {
-		return;
+	if (!(id && cover_tone_load(id, img))) {
+		uint32_t tone = 0;
+		int luma = 0;
+		bool light = false;
+		if (cover_page_tone(img, COVER_PAGE_LIGHT_FROM, &tone, &luma, &light)) {
+			img->tone = tone;
+			img->tone_luma = (int16_t)luma;
+			img->tone_light = light;
+			img->has_tone = true;
+			if (id) {
+				cover_tone_store(id, img);
+			}
+		}
 	}
-	uint32_t tone = 0;
-	int luma = 0;
-	bool light = false;
-	if (!cover_page_tone(img, COVER_PAGE_LIGHT_FROM, &tone, &luma, &light)) {
-		return;
-	}
-	img->tone = tone;
-	img->tone_luma = (int16_t)luma;
-	img->tone_light = light;
-	img->has_tone = true;
-	if (id) {
-		cover_tone_store(id, img);
+	if (!(id && cover_focal_tone_load(id, img))) {
+		uint32_t ftone = 0;
+		int fluma = 0;
+		bool flight = false;
+		if (cover_page_tone(img, 0, &ftone, &fluma, &flight)) {
+			img->focal_tone = ftone;
+			img->focal_luma = (int16_t)fluma;
+			img->has_focal_tone = true;
+			if (id) {
+				cover_focal_tone_store(id, img);
+			}
+		}
 	}
 }

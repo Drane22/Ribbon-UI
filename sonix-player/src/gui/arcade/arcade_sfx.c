@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "src/system/audio/audio.h"
@@ -61,6 +62,21 @@ static bool in_game = false;
 static bool pref_loaded = false;
 static bool sound_pref = true;
 static atomic_int yielding_music = false;
+
+// Warm window: after the last effect the output stays open, fed silence, for
+// this long, so the next effect a moment later does not pay for reopening the
+// DAC -- an audible click and tens of milliseconds of latency on every tap.
+// Closed at once instead when music wants the output, or the game pauses or
+// ends (arcade_sfx_quiet).
+#define SFX_WARM_MS 8000
+static long long warm_until_ms;	   // guarded by sfx_lock
+static long long silence_ahead_ms; // how far ahead the silence written reaches
+
+static long long sfx_now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 // Pentatonic pitch table (Q10 fixed-point multipliers, 1024 = 1.0x)
 static const uint16_t PENTA_Q10[12] = {
@@ -242,6 +258,33 @@ static void *sfx_mixer_main(void *unused) {
 			break;
 		}
 		if (!active && tail == 0) {
+			long long now = sfx_now_ms();
+			if (open && in_game && now < warm_until_ms && !background_music_playing()) {
+				// Warm: silence keeps the stream running without an underrun.
+				// Paced here, not by the write blocking -- an output that takes
+				// samples as fast as they come would turn this into a spin that
+				// starves the GUI of the lock. At most ~30 ms queued; otherwise
+				// wait, lock released, woken at once by a new effect.
+				if (silence_ahead_ms < now) silence_ahead_ms = now;
+				if (silence_ahead_ms - now > 30) {
+					struct timespec until;
+					clock_gettime(CLOCK_REALTIME, &until);
+					until.tv_nsec += 5 * 1000000L;
+					if (until.tv_nsec >= 1000000000L) {
+						until.tv_sec++;
+						until.tv_nsec -= 1000000000L;
+					}
+					pthread_cond_timedwait(&sfx_wake, &sfx_lock, &until);
+					continue;
+				}
+				memset(buf, 0, sizeof(buf));
+				pthread_mutex_unlock(&sfx_lock);
+				bool ok = audio_external_write(buf, SFX_CHUNK) == SFX_CHUNK;
+				pthread_mutex_lock(&sfx_lock);
+				silence_ahead_ms += SFX_CHUNK * 1000 / SFX_RATE;
+				if (!ok) warm_until_ms = 0; // the route went away: close on the next pass
+				continue;
+			}
 			if (open) {
 				pthread_mutex_unlock(&sfx_lock);
 				audio_external_end();
@@ -255,6 +298,7 @@ static void *sfx_mixer_main(void *unused) {
 		if (active) {
 			// Let the last samples reach the DAC before closing with snd_pcm_drop.
 			tail = (SFX_BUFFER_MS + 9) / 10 + 1;
+			warm_until_ms = sfx_now_ms() + SFX_WARM_MS;
 		} else {
 			tail--;
 		}
@@ -320,6 +364,13 @@ void arcade_sfx_enter_game(void) {
 		return;
 	}
 	start_mixer();
+}
+
+void arcade_sfx_quiet(void) {
+	pthread_mutex_lock(&sfx_lock);
+	warm_until_ms = 0;
+	pthread_cond_signal(&sfx_wake);
+	pthread_mutex_unlock(&sfx_lock);
 }
 
 void arcade_sfx_exit_game(void) {

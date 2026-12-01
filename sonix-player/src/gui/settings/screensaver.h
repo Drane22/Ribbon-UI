@@ -16,6 +16,13 @@ void screensaver_init(gui_config_t *cfg);
 void screensaver_set_enabled(bool enabled);
 bool screensaver_get_enabled(void);
 
+// Desk clock while charging ("screen"/"desk_clock"), set from Settings >
+// Screen. With external power present, the wake screen becomes a bedside
+// layout: large clock, borrowed sleeve, charge state and Prev / Play-Pause /
+// Next. Independent of the screensaver switch above, and off by default.
+bool screensaver_desk_clock_enabled(void);
+void screensaver_set_desk_clock_enabled(bool on);
+
 // Where the picture comes from.
 //
 // Album is the artwork of what is playing, borrowed from the player and free.

@@ -57,16 +57,16 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 
 ## Now Playing
 
-- The cover fills the top of the screen, with the same picture blurred behind the controls.
-- **Three layouts** - Standard, Waveform (the progress bar becomes the waveform of the track) and Alternative.
-- **Cover colour** - the buttons and the bar take the main colour of the cover.
+- **Cover carousel** - drag sideways to preview the neighboring sleeve. Release a short drag to return, or swipe farther to change tracks.
+- **Progress** - seek along the waveform or progress slider on tracks with a known duration.
+- **Now Playing accent** - Adaptive samples the sleeve for the background and controls. Fixed keeps the chosen system accent as tracks change.
 - **Cover Flow** - swipe up from the bottom edge of the Music page to flip through your albums.
 - **Queue**, **Details** (format, bitrate, size, ReplayGain and more) and **Show album** from the menu.
 - **Chapters** and **speed** when an audiobook or a podcast is playing.
 
 ## Lyrics
 
-- Swipe on the cover to show the lyrics. Synced lyrics follow the song line by line, and the screen stays on while you read them.
+- Tap **Lyrics** to open the integrated or full-screen view. Synced lyrics follow the song line by line, and the screen stays on while you read them.
 - Lyrics are read from a `.lrc` or `.txt` file with the same name as the track, or from the tags of the file.
 - **Download from LRCLIB** - when a track has no lyrics, the player can look for them online and you pick the one you want (synced or text only). If Wi-Fi is off, it asks to turn it on and starts the search by itself.
 
@@ -196,7 +196,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **Charge limit** - stop charging before 100% to make the battery last longer: at 80% on the R1, or anywhere from 80% to 100% on the R3 Pro II. On the R1 you can also limit the charging current to 500 mA.
 - **Low battery** - a warning at 5%, and at 1% the player turns itself off with a 10 second countdown, also in standby.
 - **LED** - on or off, and off in standby.
-- **Power menu** - slide to power off or restart.
+- **Physical power button** - hold for 5 seconds to shut down. Use Settings → System → Restart to reboot.
 
 ## System
 

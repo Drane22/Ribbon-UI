@@ -65,5 +65,25 @@ bool sleeptimer_expired(sleeptimer_kind_t kind);
 
 // What is left of that stretch, in seconds, or 0 when it is not counting.
 int sleeptimer_remaining(sleeptimer_kind_t kind);
+// The same in milliseconds, as of the last sleeptimer_expired() check, for the
+// fade-out's ramp.
+long sleeptimer_remaining_ms(sleeptimer_kind_t kind);
+
+// How the stop happens, shared by all three timers and kept in [player].
+//
+// Fade: the last SLEEPTIMER_FADE_SECS of a stretch ramp the output gain down
+// to silence instead of cutting off mid-phrase. The ramp is a gain applied on
+// the way out, never a change to the saved volume, so the next play starts at
+// the level the listener chose. On by default.
+//
+// Finish track: when the time runs out, the music keeps going to the end of
+// the track that is playing and stops there. Off by default. Audiobooks have
+// their own "end of the chapter" switch on the audiobook page; this one is
+// about tracks.
+#define SLEEPTIMER_FADE_SECS 8
+bool sleeptimer_fade_enabled(void);
+void sleeptimer_set_fade_enabled(bool on);
+bool sleeptimer_finish_track(void);
+void sleeptimer_set_finish_track(bool on);
 
 #endif /* SLEEPTIMER_H */

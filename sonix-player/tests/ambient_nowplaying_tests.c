@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "src/gui/nowplaying/ambient_palette.h"
+#include "src/gui/shell/theme.h"
 #include "src/system/library/lyrics.h"
 #include "src/system/library/library.h"
 #include "src/system/playback/playlist.h"
@@ -121,11 +122,11 @@ static void test_ambient_palettes(void) {
 	assert(fixed0.text_secondary.red == 0x94 && fixed0.text_secondary.green == 0xA3 && fixed0.text_secondary.blue == 0xB8);
 	assert_palette_readability(&fixed0);
 
-	// Test preset fixed colours (Coral, Mint, Violet, Amber, Rose)
-	const uint32_t presets[] = {0xB9DCFA, 0xFB7185, 0x34D399, 0xA78BFA, 0xFBBF24, 0x22D3EE};
-	for (int i = 1; i < 6; i++) {
+	for (int i = 1; i < THEME_ACCENT_COUNT; i++) {
+		lv_color_t preset = theme_accent_preset(i);
+		uint32_t rgb = ((uint32_t)preset.red << 16) | ((uint32_t)preset.green << 8) | preset.blue;
 		ambient_palette_t fp;
-		ambient_palette_fixed(i, presets[i], &fp);
+		ambient_palette_fixed(i, rgb, &fp);
 		assert_palette_readability(&fp);
 	}
 

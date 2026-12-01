@@ -75,6 +75,14 @@ void coverloader_release(int slot);
 // can stop asking.
 bool coverloader_take(int slot, cover_image_t *out, bool *finished);
 
+// Collects both the preview-sized image and the full hero-sized image from a
+// carousel slot requested via coverloader_request_carousel().
+bool coverloader_take_carousel(int slot, cover_image_t *peek_out, cover_image_t *hero_out, bool *finished);
+
+// Optional GUI-thread wakeup invoked immediately via gui_post() whenever
+// player_job or an adjacent Now Playing carousel slot completes.
+void coverloader_set_player_notify(void (*cb)(void));
+
 // ---------------------------------------------------------------------------
 // The player's artwork -- the big cover and its blurred backdrop.
 //

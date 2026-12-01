@@ -935,6 +935,7 @@ static char np_artist[256];
 static char np_album_artist[256];
 static char np_genre[128];
 static char np_year[12];
+static bool np_dirty = true;
 
 static void np_cache_refresh(void) {
 	device_state_t state;
@@ -1038,9 +1039,18 @@ void medialist_notify_now_playing(void) {
 	if (!panel_names.rows[0].button) {
 		return;
 	}
+	lv_obj_t *active = lv_screen_active();
+	bool on_medialist = (active == panel_names.screen || active == panel_tracks.screen ||
+						 active == panel_artist_albums.screen);
+	if (!on_medialist || (player_sheet_is_open() && !player_sheet_drag_active())) {
+		np_dirty = true;
+		return;
+	}
+	np_dirty = false;
 	np_cache_refresh();
 	panel_refresh_playmarks(&panel_names);
 	panel_refresh_playmarks(&panel_tracks);
+	panel_refresh_playmarks(&panel_artist_albums);
 }
 
 // The badge a track wears, or nothing at all when the setting is off, the row
@@ -1922,6 +1932,10 @@ static void thumb_timer_cb(lv_timer_t *timer) {
 }
 
 static void window_update(panel_t *p) {
+	if (np_dirty) {
+		np_dirty = false;
+		np_cache_refresh();
+	}
 	panel_refresh_stale(p);
 
 	if (p->count == 0) {

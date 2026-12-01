@@ -4,11 +4,13 @@
 #include "src/system/audio/audio.h"
 #include "src/system/audio/readahead.h"
 #include "src/system/audio/replaygain.h"
+#include "src/system/audio/usbdac.h"
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 #include "src/system/decode/growfile.h"
 #include "src/system/device/system.h"
 #include "src/system/library/library.h"
+#include "src/system/library/listeningstats.h"
 #include "src/system/library/metadata.h"
 #include "src/system/playback/audiobook.h"
 #include "src/system/playback/playhistory.h"
@@ -158,8 +160,24 @@ void device_state_remember_restored(const char *path, double position) {
 	remember.restore_ms = remember.saved_ms;
 }
 
+#define PERSIST_SETTLE_MS 350u
+
+static bool queue_persist_pending;
+static uint32_t queue_persist_due_ms;
+static uint32_t last_track_load_ms;
+
+static void queue_persist_now(void);
+
 void device_state_remember_note(void) {
+	uint32_t now = remember_now_ms();
+	if (queue_persist_pending && (int32_t)(now - queue_persist_due_ms) >= 0) {
+		queue_persist_now();
+	}
 	if (!remember_enabled()) {
+		return;
+	}
+	// Let rapid track skips settle before committing a rollback journal to the card.
+	if (last_track_load_ms != 0 && (uint32_t)(now - last_track_load_ms) < PERSIST_SETTLE_MS) {
 		return;
 	}
 	device_state_t state;
@@ -167,8 +185,7 @@ void device_state_remember_note(void) {
 	if (!remember_worth_saving(&state)) {
 		return;
 	}
-	if (remember_should_write(&remember, state.current_file, state.status, state.progress_current_secs,
-							  remember_now_ms())) {
+	if (remember_should_write(&remember, state.current_file, state.status, state.progress_current_secs, now)) {
 		library_playback_state_save(state.current_file, state.progress_current_secs);
 	}
 }
@@ -186,7 +203,37 @@ static void flush_book_position(const device_state_t *state) {
 	audiobook_note_position(state->progress_current_secs, state->progress_total_secs, true);
 }
 
+void device_state_sync_listening_stats(void) {
+	char file[512];
+	audio_get_current_file(file, sizeof(file));
+	bool audible_playing = audio_get_status() == AUDIO_STATUS_PLAYING && audio_quiet_ms() >= 0 && file[0] != '\0' &&
+						   !growfile_is_growing(file);
+	double position = 0.0, duration = 0.0;
+	audio_get_progress(&position, &duration);
+
+	airplay_state_t ap = {0};
+	airplay_get_state(&ap);
+	bool skip = radio_is_active() || audiobook_is_playing() || podcastcache_is_episode(file) || qobuzcache_owns(file) ||
+				tidalcache_owns(file) || dlna_owns_path(file) || btreceiver_is_active() || usbdac_is_active() ||
+				ap.playing;
+
+	listeningstats_playback_t sample = {
+		.playing = audible_playing,
+		.file = file,
+		.position = position,
+		.duration = duration,
+		.skip = skip,
+	};
+	listeningstats_note_playback(&sample);
+}
+
 void device_state_remember_flush(void) {
+	if (queue_persist_pending) {
+		queue_persist_now();
+	}
+	device_state_sync_listening_stats();
+	listeningstats_flush();
+	playhistory_flush();
 	device_state_t state;
 	device_state_get(&state);
 	flush_book_position(&state);
@@ -355,7 +402,8 @@ static void queue_save_query_form(const library_index_spec_t *spec) {
 	free(slots);
 }
 
-static void queue_persist(void) {
+static void queue_persist_now(void) {
+	queue_persist_pending = false;
 	int count = playlist_count();
 	int current = playlist_current_index();
 	if (count <= 0 || current < 0) {
@@ -425,6 +473,17 @@ static void queue_persist(void) {
 	free(list);
 }
 
+static void queue_persist(void) {
+	uint32_t now = remember_now_ms();
+	last_track_load_ms = now ? now : 1u;
+	if (queue_ever_saved && playlist_revision() == saved_queue_revision) {
+		queue_persist_pending = true;
+		queue_persist_due_ms = now + PERSIST_SETTLE_MS;
+		return;
+	}
+	queue_persist_now();
+}
+
 #define MAX_QUEUE_CBS 4
 static device_state_queue_cb_t queue_cbs[MAX_QUEUE_CBS];
 static int queue_cb_count;
@@ -442,7 +501,7 @@ void device_state_register_queue_cb(device_state_queue_cb_t cb) {
 }
 
 void device_state_queue_changed(void) {
-	queue_persist();
+	queue_persist_now();
 	for (int i = 0; i < queue_cb_count; i++) {
 		queue_cbs[i]();
 	}
@@ -623,6 +682,13 @@ void device_state_note_storage_gone(void) {
 	interrupted_file[0] = '\0';
 	interrupted_pos = -1.0;
 
+	if (queue_persist_pending) {
+		queue_persist_now();
+	}
+	device_state_sync_listening_stats();
+	listeningstats_flush();
+	playhistory_flush();
+
 	device_state_t state;
 	device_state_get(&state);
 	// The databases on the card close right after this.
@@ -704,6 +770,7 @@ static void load_and_play_at(const char *filepath, double position) {
 	// the track can change under a held button -- the queue advances on its
 	// own when the outgoing one ends.
 	scrub_cancel();
+	device_state_sync_listening_stats();
 	history_leave_for(filepath, position);
 
 	// A file and a stream cannot both have the output. Starting a track ends
@@ -763,6 +830,7 @@ static void load_and_play(const char *filepath) { load_and_play_at(filepath, -1.
 // play starts it. The queue is left as it is.
 static void load_paused(const char *filepath) {
 	scrub_cancel();
+	device_state_sync_listening_stats();
 	history_leave_for(filepath, -1.0);
 	radio_clear();
 
@@ -976,6 +1044,7 @@ void device_state_play_file_at(const char *filepath, double position) {
 
 	playlist_load_folder(folder, filename);
 
+	device_state_sync_listening_stats();
 	history_leave_for(filepath, position);
 	radio_clear();
 	if (filepath != current_metadata_file) {
@@ -1442,6 +1511,21 @@ static bool chain_beside(bool forward) {
 	return false;
 }
 
+// "Finish current track" (sleeptimer.h): one shot, for the track loaded when
+// it was asked. A different track ending -- the listener skipped on -- does not
+// set it off; it is simply dropped.
+static bool stop_after_track;
+static char stop_after_path[512];
+
+void device_state_stop_after_track(bool on) {
+	stop_after_track = on && current_metadata_file[0];
+	snprintf(stop_after_path, sizeof(stop_after_path), "%s", on ? current_metadata_file : "");
+}
+
+bool device_state_stopping_after_track(void) {
+	return stop_after_track && strcmp(stop_after_path, current_metadata_file) == 0;
+}
+
 bool device_state_advance_auto(char *out_path, size_t out_size) {
 	if (radio_is_active()) {
 		return false; // a stream never finishes, so there is nothing to advance to
@@ -1478,6 +1562,23 @@ bool device_state_advance_auto(char *out_path, size_t out_size) {
 	char path[512];
 	playlist_resync_to_current();
 
+	// The sleep timer ran out during this track and was told to let it finish:
+	// the queue moves on to the next one, loaded paused at its start -- as a
+	// book's next chapter is -- so play picks up there. Nothing past the end of
+	// the queue is chained in for it.
+	bool stop_here = device_state_stopping_after_track();
+	stop_after_track = false;
+	if (stop_here) {
+		if (!playlist_advance_auto(path, sizeof(path))) {
+			return false;
+		}
+		load_paused(path);
+		if (out_path && out_size > 0) {
+			snprintf(out_path, out_size, "%s", path);
+		}
+		return true;
+	}
+
 	// The end of a record or of a folder, asked before the queue is advanced
 	// rather than after it fails to advance.
 	//
@@ -1496,6 +1597,8 @@ bool device_state_advance_auto(char *out_path, size_t out_size) {
 	if (!playlist_advance_auto(path, sizeof(path))) {
 		// The queue is spent, and there was no record to follow: the last
 		// track has been heard to its end.
+		device_state_sync_listening_stats();
+		listeningstats_flush();
 		playhistory_left();
 		return false;
 	}
@@ -1663,7 +1766,9 @@ audio_status_t device_state_toggle_play_pause(void) {
 
 	switch (audio_get_status()) {
 	case AUDIO_STATUS_PLAYING:
+		device_state_sync_listening_stats();
 		audio_pause();
+		device_state_sync_listening_stats();
 		return AUDIO_STATUS_PAUSED;
 	case AUDIO_STATUS_PAUSED:
 		// Rewind after pause: on a book, resuming winds back a few seconds,
@@ -1678,6 +1783,7 @@ audio_status_t device_state_toggle_play_pause(void) {
 		}
 		playhistory_resumed();
 		audio_resume();
+		device_state_sync_listening_stats();
 		return AUDIO_STATUS_PLAYING;
 	case AUDIO_STATUS_STOPPED:
 	default:
@@ -1805,7 +1911,11 @@ void device_state_seek(double seconds) {
 	audio_seek(seconds);
 }
 
-void device_state_stop(void) { audio_stop(); }
+void device_state_stop(void) {
+	device_state_sync_listening_stats();
+	audio_stop();
+	device_state_sync_listening_stats();
+}
 
 void device_state_set_volume(long volume) { set_volume(volume); }
 

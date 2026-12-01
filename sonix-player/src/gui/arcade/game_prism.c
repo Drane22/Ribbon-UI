@@ -28,6 +28,10 @@
 #define BAR_PIXELS_PER_RAD 76.0f
 #define ORB_X 240.0f
 #define ORB_R 12.0f
+// scene_crystal is a dark painting in both themes (dark_backdrop), so every
+// colour drawn over it -- particles included -- uses the dark-scene palette.
+// theme_is_dark() here gave dim light-theme bursts in Porcelain.
+#define PRISM_DARK_SCENE true
 #define ORB_TRAIL 10
 #define GRAVITY 1020.0f
 #define JUMP_VY -405.0f
@@ -328,7 +332,7 @@ static void shatter_obstacle(prism_ctx_t *ctx, prism_obs_t *o, bool dark) {
 }
 
 static void spawn_death_burst(prism_ctx_t *ctx) {
-	bool dark = theme_is_dark();
+	bool dark = PRISM_DARK_SCENE;
 	ctx->dead = true;
 	ctx->shake_t = 0.34f;
 	for (int c = 0; c < 4; c++) {
@@ -420,7 +424,7 @@ static void prism_on_touch(arcade_shell_t *shell, void *arg, bool pressed, int x
 	ctx->orb_vy = JUMP_VY;
 	arcade_sfx_play(ARCADE_SFX_BOUNCE);
 	arcade_particles_spawn_burst(&ctx->particles, ORB_X, ctx->orb_y + ORB_R, 4, 40.0f, 110.0f, 220.0f, 2.2f, 0.28f,
-								 prism_color_565(ctx->ball_color, theme_is_dark()), 0);
+								 prism_color_565(ctx->ball_color, PRISM_DARK_SCENE), 0);
 }
 
 static void prism_on_step(arcade_shell_t *shell, void *arg, float dt) {
@@ -459,7 +463,7 @@ static void prism_on_step(arcade_shell_t *shell, void *arg, float dt) {
 		return;
 	}
 
-	bool dark = theme_is_dark();
+	bool dark = PRISM_DARK_SCENE;
 	if (ctx->fever_t > 0.0f) {
 		ctx->fever_t -= dt;
 		ctx->orb_vy = -540.0f;
@@ -682,13 +686,18 @@ static void prism_on_render(arcade_shell_t *shell, void *arg, bool full_redraw) 
 	arcade_fb_t *fb = arcade_shell_fb(shell);
 	if (!fb || !fb->pixels) return;
 
-	bool dark = true;
+	bool dark = PRISM_DARK_SCENE;
 	arcade_state_t st = arcade_shell_state(shell);
 	float beat = arcade_shell_music_pulse(shell);
 
 	int cam_px = (int)floorf(ctx->cam_y);
+	// The music pulse is drawn as a halo on the orb, inside the orb's own
+	// dirty band (+-28 px): it must never force a full 480x800 repaint, which at
+	// 30 fps competed with the decoder for the one core whenever music played.
 	bool need_full = full_redraw || !ctx->has_prev_bounds || cam_px != ctx->prev_cam_px || ctx->shake_t > 0.0f ||
-					 ctx->fever_t > 0.0f || beat > 0.03f;
+					 ctx->fever_t > 0.0f;
+	int beat_r = (int)ORB_R + 6 + (int)lroundf(LV_CLAMP(0.0f, beat, 1.0f) * 7.0f);
+	uint8_t beat_a = (uint8_t)(70 + (int)(LV_CLAMP(0.0f, beat, 1.0f) * 60.0f));
 
 	if (st == ARCADE_ST_TITLE) {
 		int min_y = 128, max_y = 324;
@@ -700,7 +709,7 @@ static void prism_on_render(arcade_shell_t *shell, void *arg, bool full_redraw) 
 		draw_quadrant_ring(fb, (int)ORB_X, 216, 66, 86, ctx->time_s * 1.15f, false, dark);
 		int cy = (int)lroundf(ctx->orb_y);
 		uint16_t oc = prism_color_565(0, dark);
-		arcade_fb_fill_circle_alpha(fb, (int)ORB_X, cy, (int)ORB_R + 6, oc, 70);
+		arcade_fb_fill_circle_alpha(fb, (int)ORB_X, cy, beat_r, oc, beat_a);
 		arcade_fb_fill_circle(fb, (int)ORB_X, cy, (int)ORB_R, oc);
 		arcade_fb_fill_circle(fb, (int)ORB_X - 3, cy - 3, 3, 0xFFFF);
 		arcade_particles_draw(&ctx->particles, fb, 0.0f);
@@ -782,7 +791,7 @@ static void prism_on_render(arcade_shell_t *shell, void *arg, bool full_redraw) 
 		if (fever_vis || ctx->post_fever_grace > 0.0f) {
 			arcade_fb_draw_ring(fb, (int)ORB_X + shake_x, oy, (int)ORB_R + 5, (int)ORB_R + 8, 0xFFE6, 200);
 		}
-		arcade_fb_fill_circle_alpha(fb, (int)ORB_X + shake_x, oy, (int)ORB_R + 6, oc, 85);
+		arcade_fb_fill_circle_alpha(fb, (int)ORB_X + shake_x, oy, beat_r, oc, (uint8_t)LV_MIN(255, beat_a + 15));
 		arcade_fb_fill_circle(fb, (int)ORB_X + shake_x, oy, (int)ORB_R, oc);
 		color_mark(fb, (int)ORB_X + shake_x, oy, ctx->ball_color);
 	}

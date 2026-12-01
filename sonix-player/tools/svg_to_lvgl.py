@@ -19,8 +19,10 @@ Two kinds of icon come out of this:
     single-colour glyph -- the main menu tiles.
 """
 
+import colorsys
 import os
 import sys
+from collections import deque
 
 try:
     import cairosvg
@@ -38,7 +40,7 @@ if not HAS_CAIROSVG:
         sys.exit("needs cairosvg or gi/GdkPixbuf plus pillow")
 
 try:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw, ImageFilter
 except ImportError:
     sys.exit("needs pillow: pip install pillow")
 
@@ -215,6 +217,7 @@ ICONS = [
     # circle size: the toggle and the symbol it raises must read as one thing.
     ("airplay-status.svg", "airplay_quick", 46),
     ("peq.svg", "peq_quick", 46),
+    ("bitperfect-quick.svg", "bitperfect_quick", 46),
     ("sonixlink-status.svg", "sonixlink_quick", 46),
     # DLNA's menu tile is a coloured square, so the circle carries the line
     # drawing of the logo instead.
@@ -230,6 +233,17 @@ ICONS = [
     # Gapless: two drawings and not one recoloured, because what changes is
     # the gap itself -- the two halves apart while off, closed up while on.
     ("gapless-on-quick.svg", "gapless_on_quick", 46),
+    # Relic Grid card glyphs (34 px on a ~100 px card).
+    ("relic-sword.svg", "relic_sword", 34),
+    ("relic-shield.svg", "relic_shield", 34),
+    ("relic-skull.svg", "relic_skull", 34),
+    ("relic-flask.svg", "relic_flask", 34),
+    ("relic-coins.svg", "relic_coins", 34),
+    ("relic-spikes.svg", "relic_spikes", 34),
+    ("relic-gem.svg", "relic_gem", 34),
+    ("relic-crown.svg", "relic_crown", 34),
+    ("relic-heart.svg", "relic_heart", 34),
+    ("relic-wind.svg", "relic_wind", 34),
     ("gapless-off-quick.svg", "gapless_off_quick", 46),
     # File types, in the file manager and on the web page: one glyph per
     # family, at the size of the folder beside them.
@@ -418,6 +432,8 @@ HOME_DOCK_SIZE = 56
 SECTION_ICON_SIZE = 112
 
 COLOR_ICONS = [
+    ("atelier-ribbondrop.png", "atelier_ribbondrop", 56),
+    ("atelier-relicgrid.png", "atelier_relicgrid", 56),
     ("atelier-breakwater.png", "atelier_breakwater", 56),
     ("atelier-towerblast.png", "atelier_towerblast", 56),
     ("atelier-blockblast.png", "atelier_blockblast", 56),
@@ -425,9 +441,14 @@ COLOR_ICONS = [
     ("atelier-prism.png", "atelier_prism", 56),
     ("atelier-2048.png", "atelier_2048", 56),
     ("atelier-word.png", "atelier_word", 56),
+    # At the size each is drawn, never scaled at run time: the light variant is
+    # an indexed (I8) image, and LVGL's software renderer cannot transform one --
+    # a scaled or stretched porcelain icon simply does not appear.
+    ("atelier-word.png", "atelier_word_banner", 84),   # Games hub: the Ribbon Word banner
+    ("flappy-bird.png", "hub_flappy_bird", 48),        # Games hub: the classics' badges
+    ("gearboy.png", "hub_gearboy", 48),
     ("atelier-games.png", "atelier_games", HOME_SHORTCUT_SIZE),
     ("atelier-record.png", "atelier_record", 88),
-    ("ribbon-boot.svg", "ribbon_boot", 128),
     # The quality badges under a track's title. Here rather than above because
     # the four are one shape in four colours -- teal, olive, amber, magenta --
     # and the white rendering would make them one icon repeated.
@@ -451,6 +472,7 @@ COLOR_ICONS = [
     ("year.png", "menu_year", SECTION_ICON_SIZE),
     ("favourites.png", "menu_favourites", SECTION_ICON_SIZE),
     ("most-played.png", "menu_most_played", SECTION_ICON_SIZE),
+    ("listening-stats.png", "menu_listening_stats", SECTION_ICON_SIZE),
     ("explorer.png", "menu_explorer", SECTION_ICON_SIZE),
     ("playlist.png", "menu_playlist", SECTION_ICON_SIZE),
     ("streaming.png", "menu_streaming", HOME_SHORTCUT_SIZE),
@@ -536,18 +558,291 @@ def render_color(path, size):
     return bytes(out), img.width, img.height
 
 
+# ---------------------------------------------------------------------------
+# Porcelain (light theme) variants of the Ribbon tile icons
+#
+# Each tile is a 3D object on a dark, painted face. The light variant keeps the
+# object exactly as drawn and swaps only the face, so nothing turns into its
+# negative (a white record, dark book pages, a black-faced bird): mapping every
+# colour through one inverted luminance curve did exactly that.
+#
+#   1. The face is modelled from a ring just inside the tile edge: a colour
+#      plane (it is a gentle gradient), fitted with the object's edge-touching
+#      bits dropped as outliers.
+#   2. The face is flooded from that ring through pixels of its colour, or the
+#      same colour darker (a cast shadow), then two pixels into anything no
+#      brighter than it (drop shadows and dark rims). An object enclosed by its
+#      own outline -- a vinyl in its sleeve -- is never reached however dark.
+#   3. The light palette is generated from the face's own hue: saturation
+#      muted, lightness lifted to porcelain, the gradient's direction kept. The
+#      face's shading carries over as a luminance ratio, from a softened copy
+#      so the painted grain does not turn blotchy.
+#   4. Edge pixels are matted: each is the solid object colour just inside it
+#      mixed with the dark face, and is re-mixed with the light face instead.
+# ---------------------------------------------------------------------------
+
+def _luma(c):
+    return c[0] * .299 + c[1] * .587 + c[2] * .114
+
+
+def _solve3(m, v):
+    # 3x3 linear solve (Cramer); m row-major
+    def det(a):
+        return (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+    d = det(m)
+    if abs(d) < 1e-9:
+        return None
+    out = []
+    for k in range(3):
+        a = [row[:] for row in m]
+        for r in range(3):
+            a[r][k] = v[r]
+        out.append(det(a) / d)
+    return out
+
+
+def _fit_plane(samples):
+    """Least-squares c = a + b*x + d*y per channel; samples [(x, y, (r,g,b))]."""
+    sxx = sxy = syy = sx = sy = n = 0.0
+    for x, y, _ in samples:
+        sxx += x * x; sxy += x * y; syy += y * y; sx += x; sy += y; n += 1
+    m = [[n, sx, sy], [sx, sxx, sxy], [sy, sxy, syy]]
+    coeffs = []
+    for ch in range(3):
+        v0 = v1 = v2 = 0.0
+        for x, y, c in samples:
+            v0 += c[ch]; v1 += c[ch] * x; v2 += c[ch] * y
+        sol = _solve3(m, [v0, v1, v2])
+        if sol is None:
+            mean = v0 / max(n, 1)
+            sol = [mean, 0.0, 0.0]
+        coeffs.append(sol)
+    return coeffs
+
+
+def _plane_at(coeffs, x, y):
+    return tuple(c[0] + c[1] * x + c[2] * y for c in coeffs)
+
+
+def _porcelain_image(img):
+    """RGBA PIL image in, RGBA PIL image out."""
+    w, h = img.size
+    px = img.load()
+    # A softened copy for everything that reads the face's shading: the dark
+    # backdrops are painted with a grain that, lifted to porcelain, turns blotchy.
+    soft = img.filter(ImageFilter.GaussianBlur(max(1.0, w / 70)))
+    sp = soft.load()
+    alpha = [[px[x, y][3] for x in range(w)] for y in range(h)]
+    solid = [[alpha[y][x] >= 200 for x in range(w)] for y in range(h)]
+
+    # Distance (in steps, up to 8) from the tile's outside, so the ring a few
+    # pixels in -- clear of the antialiased rim -- seeds the backdrop model.
+    INF = 99
+    dist = [[0 if not solid[y][x] else INF for x in range(w)] for y in range(h)]
+    q = deque((x, y) for y in range(h) for x in range(w) if dist[y][x] == 0)
+    for y in range(h):  # the image border counts as outside too
+        for x in (0, w - 1):
+            if dist[y][x]:
+                dist[y][x] = 1; q.append((x, y))
+    for x in range(w):
+        for y in (0, h - 1):
+            if dist[y][x]:
+                dist[y][x] = 1; q.append((x, y))
+    while q:
+        x, y = q.popleft()
+        d = dist[y][x]
+        if d >= 8:
+            continue
+        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if 0 <= nx < w and 0 <= ny < h and dist[ny][nx] > d + 1:
+                dist[ny][nx] = d + 1
+                q.append((nx, ny))
+
+    lo, hi = max(2, w // 28), max(4, w // 12)
+    ring = [(x, y, px[x, y][:3]) for y in range(h) for x in range(w) if lo <= dist[y][x] <= hi]
+    if len(ring) < 12:
+        return img.copy()
+
+    # Robust plane fit of the backdrop: objects that reach the edge (a ribbon
+    # crossing the corner) are dropped as outliers over a few rounds. Brighter
+    # than the fit is far more likely object than backdrop.
+    coeffs = _fit_plane(ring)
+    for _ in range(4):
+        keep = []
+        for x, y, c in ring:
+            b = _plane_at(coeffs, x, y)
+            if _luma(c) - _luma(b) < 18 and sum(abs(c[i] - b[i]) for i in range(3)) < 70:
+                keep.append((x, y, c))
+        if len(keep) < len(ring) * .25:
+            break
+        coeffs = _fit_plane(keep)
+        ring = keep
+
+    # How much each pixel looks like the backdrop: same colour, or the same
+    # colour darker (a shadow cast on the face), or a little lighter (a fold).
+    like = [[0.0] * w for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            if alpha[y][x] == 0:
+                continue
+            c = px[x, y]
+            b = _plane_at(coeffs, x, y)
+            lc, lb = _luma(c), max(_luma(b), 1.0)
+            ratio = lc / lb
+            if ratio < .55:
+                score = 0.0  # darker than any shadow on the face: a dark object (Tidal's disc)
+            elif ratio <= 1.0:
+                # Compare chroma after scaling the backdrop down to this pixel's level.
+                s = ratio
+                d = sum(abs(c[i] - b[i] * s) for i in range(3))
+                score = 1.0 - (d - 14) / 40.0
+            else:
+                d = sum(abs(c[i] - b[i]) for i in range(3))
+                score = 1.0 - (d - 22) / 40.0
+            like[y][x] = max(0.0, min(1.0, score))
+
+    # Connected to the edge: a dark object enclosed by brighter outlines (the
+    # vinyl in the sleeve) is not backdrop however dark it is.
+    reach = [[False] * w for _ in range(h)]
+    q = deque()
+    for y in range(h):
+        for x in range(w):
+            if alpha[y][x] and dist[y][x] <= hi and like[y][x] > .5:
+                reach[y][x] = True; q.append((x, y))
+    # Antialiased tile rim pixels are backdrop too.
+    for y in range(h):
+        for x in range(w):
+            if alpha[y][x] and not solid[y][x]:
+                reach[y][x] = True
+    while q:
+        x, y = q.popleft()
+        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if 0 <= nx < w and 0 <= ny < h and not reach[ny][nx] and alpha[ny][nx] and like[ny][nx] > .35:
+                reach[ny][nx] = True
+                q.append((nx, ny))
+
+    # Soft drop shadows and dark rims hug the object: grow into anything no
+    # brighter than the face, two pixels deep, so they turn into porcelain
+    # shadow instead of a dark fringe. Only two -- a large dark object stays.
+    band = [[0.0] * w for _ in range(h)]
+    edge = [(x, y) for y in range(h) for x in range(w) if reach[y][x]]
+    for step in range(2):
+        nxt = []
+        for x, y in edge:
+            for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if 0 <= nx < w and 0 <= ny < h and alpha[ny][nx] and not reach[ny][nx]:
+                    c = sp[nx, ny]
+                    if _luma(c) <= _luma(_plane_at(coeffs, nx, ny)) * 1.1:
+                        reach[ny][nx] = True
+                        like[ny][nx] = max(like[ny][nx], .9 - .25 * step)
+                        nxt.append((nx, ny))
+        edge = nxt
+
+    mask = Image.new("L", (w, h))
+    mp = mask.load()
+    for y in range(h):
+        for x in range(w):
+            mp[x, y] = int(255 * like[y][x]) if reach[y][x] else 0
+    # Soften by a pixel so the cut follows the antialiasing.
+    mask = Image.blend(mask, mask.filter(ImageFilter.GaussianBlur(.7)), .6)
+    mp = mask.load()
+
+    # The generated porcelain face: the backdrop's own hue, saturation muted,
+    # lightness lifted, the dark gradient's direction kept but compressed.
+    lumas = [_luma(_plane_at(coeffs, x, y)) for x, y, _ in ring]
+    lmin, lmax = min(lumas), max(lumas)
+    mean = _plane_at(coeffs, w / 2, h / 2)
+    hh, ll, ss = colorsys.rgb_to_hls(*(max(0, min(255, v)) / 255 for v in mean))
+
+    def light_face(x, y):
+        b = _plane_at(coeffs, x, y)
+        t = (_luma(b) - lmin) / max(lmax - lmin, 1)  # 0 darkest .. 1 lightest part of the face
+        L = .885 + .065 * t
+        S = max(.16, min(.42, ss * .6))
+        r, g, bb = colorsys.hls_to_rgb(hh, L, S)
+        return (r * 255, g * 255, bb * 255)
+
+    # Matting along the boundary. How far each object pixel is from the face
+    # (1, 2, ... up to 3), and for the ones on the edge, the colour of the solid
+    # object just inside them: an edge pixel is that colour mixed with the dark
+    # backdrop, and how much of each is found by projecting onto the line
+    # between the two -- not by dividing, which overshoots to a white halo.
+    face_px = [[mp[x, y] >= 128 for x in range(w)] for y in range(h)]
+    odist = [[0 if (face_px[y][x] or not alpha[y][x]) else 9 for x in range(w)] for y in range(h)]
+    q = deque((x, y) for y in range(h) for x in range(w) if odist[y][x] == 0)
+    while q:
+        x, y = q.popleft()
+        d = odist[y][x]
+        if d >= 3:
+            continue
+        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if 0 <= nx < w and 0 <= ny < h and odist[ny][nx] > d + 1:
+                odist[ny][nx] = d + 1
+                q.append((nx, ny))
+    inner = 3 if w >= 96 else 2
+
+    def interior_colour(x, y):
+        acc = [0.0, 0.0, 0.0]
+        n = 0
+        for dy in range(-3, 4):
+            for dx in range(-3, 4):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h and odist[ny][nx] >= inner:
+                    c = px[nx, ny]
+                    acc[0] += c[0]; acc[1] += c[1]; acc[2] += c[2]
+                    n += 1
+        return tuple(v / n for v in acc) if n else None
+
+    out = Image.new("RGBA", (w, h))
+    op = out.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a == 0:
+                op[x, y] = (0, 0, 0, 0)
+                continue
+            m = mp[x, y] / 255.0
+            base = _plane_at(coeffs, x, y)
+            face = light_face(x, y)
+            ratio = max(.35, min(1.6, _luma(sp[x, y]) / max(_luma(base), 1.0)))
+            shade = ratio ** .45
+            fc = tuple(min(255.0, v * shade) for v in face)
+            edge = (0 < odist[y][x] < inner) or (0.0 < m < .999)
+            o = interior_colour(x, y) if edge else None
+            if m >= .999 and not edge:
+                res = fc
+            elif o is not None:
+                # Share of backdrop in this pixel: its position on the line from
+                # the solid object colour to the dark backdrop.
+                c = (r, g, b)
+                ob = [base[i] - o[i] for i in range(3)]
+                den = sum(v * v for v in ob)
+                t = sum((c[i] - o[i]) * ob[i] for i in range(3)) / den if den > 1e-6 else m
+                t = max(0.0, min(1.0, t))
+                if m >= .5:
+                    t = max(t, m)
+                obj = o if t > .5 else tuple(max(0.0, min(255.0, (c[i] - t * base[i]) / (1 - t))) for i in range(3))
+                res = tuple(t * f + (1 - t) * oc for f, oc in zip(fc, obj))
+            elif m > 0:
+                res = tuple(m * f + (1 - m) * c for f, c in zip(fc, (r, g, b)))
+            else:
+                res = (r, g, b)
+            op[x, y] = (int(round(res[0])), int(round(res[1])), int(round(res[2])), a)
+    return out
+
+
 def porcelain_icon(data, size):
-    """Keep the folds and hue while mapping dark tile faces onto porcelain."""
+    """The light variant as LVGL I8: a 256-entry BGRA palette, then indices."""
     img = Image.frombytes("RGBA", (size, size), data, "raw", "BGRA")
+    light = _porcelain_image(img)
     # I8 keeps the second appearance small, including its alpha channel.
-    indexed = img.quantize(colors=256, method=Image.Quantize.FASTOCTREE)
+    indexed = light.quantize(colors=256, method=Image.Quantize.FASTOCTREE)
     palette = bytearray(1024)
-    for i in range(len(indexed.palette.palette) // 4):
-        r, g, b, alpha = indexed.palette.palette[i * 4:i * 4 + 4]
-        luma = (r * .299 + g * .587 + b * .114)
-        value = 252 - .86 * luma
-        rgb = [max(0, min(255, round(value + .65 * (c - luma)))) for c in (b, g, r)]
-        palette[i * 4:i * 4 + 4] = bytes([*rgb, alpha])
+    pal = indexed.palette.palette
+    for i in range(len(pal) // 4):
+        r, g, b, alpha = pal[i * 4:i * 4 + 4]
+        palette[i * 4:i * 4 + 4] = bytes([b, g, r, alpha])
     return palette + indexed.tobytes()
 
 
@@ -569,24 +864,6 @@ def render_rgb565(path, width, height):
     return pixels
 
 
-def write_boot_frames(mark):
-    """The early framebuffer JPEG matches the clipped first frame in startup_anim.c."""
-    font = ImageFont.truetype(os.path.join(REPO_ROOT, "assets/fonts/inter-bold.ttf"), 28)
-    accents = dict(blue="#b9dcfa", orange="#ff7800", yellow="#e5a50a",
-                   green="#2ec27e", purple="#9141ac", pink="#d56199")
-    for model, height in (("R1", 800), ("R3PII", 720)):
-        folder = os.path.join(REPO_ROOT, "..", "sonix-packer/assets", model, "etc/boot-logo")
-        for theme, bg, ink in (("dark", "#151825", "#f2f3ff"), ("light", "#f4f3fa", "#20243b")):
-            for name, accent in accents.items():
-                frame = Image.new("RGB", (480, height), bg)
-                fold = mark.crop((0, 0, 40, 128))
-                tinted = Image.blend(fold.convert("RGB"), Image.new("RGB", fold.size, accent), .2)
-                frame.paste(tinted, (176, height // 2 - 99), fold.getchannel("A"))
-                ImageDraw.Draw(frame).text((240, height // 2 + 32), "HiBy", font=font,
-                                           fill=ink, anchor="mm")
-                frame.save(os.path.join(folder, f"{theme}-theme-{name}.jpeg"), quality=94)
-
-
 def main():
     parts_c = []
     parts_h = []
@@ -601,9 +878,6 @@ def main():
             sys.exit("missing icon: %s" % path)
 
         data, w, h = render_color(path, size) if keep_colour else render(path, size)
-
-        if name == "ribbon_boot":
-            write_boot_frames(Image.frombytes("RGBA", (w, h), data, "raw", "BGRA"))
 
         parts_c.append(
             "// %s, %dx%d\n"

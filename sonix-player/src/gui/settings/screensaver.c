@@ -20,6 +20,10 @@
 #include "src/system/playback/device_state.h"
 #include "src/system/device/power.h"
 #include "src/system/device/screensaverpics.h"
+#include "src/system/device/system.h"
+#include "src/system/core/lang.h"
+
+#include <stdlib.h>
 
 // Movement that turns a press into a drag, and how long the slide that follows
 // the release lasts. The dismiss threshold itself is a quarter of the screen,
@@ -39,8 +43,21 @@ static lv_obj_t *clock_label;
 static lv_timer_t *clock_timer;
 
 static bool enabled;
+static bool desk_clock;
 static int screen_w, screen_h;
 static lv_obj_t *album_rule;
+
+// The desk clock (screensaver_desk_clock_enabled): a layout of its own, built
+// once and shown instead of the strip while the player is on external power.
+// Its sleeve is the player's artwork, borrowed exactly like the album source's.
+static bool desk_mode; // the layout up now, or the one the next show will use
+static lv_obj_t *desk_col;
+static lv_obj_t *desk_status_icon, *desk_status_label;
+static lv_obj_t *desk_img, *desk_img_placeholder;
+static lv_obj_t *desk_title, *desk_artist;
+static lv_obj_t *desk_bar;
+static lv_obj_t *desk_play_icon;
+static lv_obj_t *chevron_box; // the album layout's swipe sign; the desk one has text
 
 // What the strip falls back to when there is no artwork to size it from, and
 // the height it always has over a picture from the folder -- there the block
@@ -82,6 +99,16 @@ static int album_size(void) {
 
 bool screensaver_is_visible(void) { return saver && !lv_obj_is_hidden(saver); }
 bool screensaver_get_enabled(void) { return enabled; }
+bool screensaver_desk_clock_enabled(void) { return desk_clock; }
+
+void screensaver_set_desk_clock_enabled(bool on) {
+	if (on == desk_clock) {
+		return;
+	}
+	desk_clock = on;
+	config_set_bool("screen", "desk_clock", on);
+	config_save();
+}
 
 screensaver_source_t screensaver_source(void) { return source; }
 
@@ -182,11 +209,95 @@ void screensaver_set_enabled(bool on) {
 	}
 }
 
+// External power: charging, or plugged in with the charger held off at a
+// limit. Either way the player is on a desk or a nightstand, not in a pocket.
+static bool on_external_power(void) { return read_battery_charging() || power_charging_held(); }
+
+static bool want_desk(void) { return desk_clock && on_external_power(); }
+
 // ---------------------------------------------------------------------------
 // what it shows
 // ---------------------------------------------------------------------------
 
 static void refresh_clock(void) { clocklabel_refresh(clock_label); }
+
+static int desk_sleeve_size(void) { return LV_MIN(screen_w - 120, screen_h - 430); }
+
+// The parts that move while it is up: charge, position, play state. Cheap
+// enough for the one-second tick.
+static void refresh_desk_live(const device_state_t *state) {
+	const char *pct = read_battery_percent();
+	int level = pct ? atoi(pct) : 0;
+	char text[64];
+	if (level >= 100 || power_charging_held()) {
+		snprintf(text, sizeof(text), "%s", tr("deskclock_charged"));
+	} else {
+		snprintf(text, sizeof(text), tr("deskclock_charging"), level);
+	}
+	lv_label_set_text(desk_status_label, text);
+
+	int32_t value = 0;
+	if (!state->live && state->progress_total_secs > 0) {
+		value = (int32_t)(state->progress_current_secs * 1000.0 / state->progress_total_secs);
+	}
+	lv_bar_set_value(desk_bar, LV_CLAMP(0, value, 1000), LV_ANIM_OFF);
+	lv_obj_set_hidden(desk_bar, state->live || !state->current_file[0]);
+
+	const lv_image_dsc_t *glyph = state->status == AUDIO_STATUS_PLAYING ? &icon_pause : &icon_play;
+	if (lv_image_get_src(desk_play_icon) != glyph) lv_image_set_src(desk_play_icon, glyph);
+}
+
+static void refresh_desk(const device_state_t *state, const lv_image_dsc_t *cover) {
+	ambient_wash_t wash = ambient_cover_wash(cover);
+	lv_obj_set_style_bg_color(saver, wash.left, 0);
+	lv_obj_set_style_bg_grad_color(saver, lv_color_mix(wash.right, lv_color_hex(0x090C18), 55), 0);
+	lv_obj_set_style_bg_grad_dir(saver, LV_GRAD_DIR_VER, 0);
+
+	lv_obj_set_hidden(cover_box, true);
+	lv_obj_set_hidden(info_strip, true);
+	lv_obj_set_hidden(chevron_box, true);
+	lv_obj_set_hidden(desk_col, false);
+	if (lv_obj_get_parent(clock_label) != desk_col) {
+		lv_obj_set_parent(clock_label, desk_col);
+		lv_obj_move_to_index(clock_label, 0);
+	}
+	lv_obj_set_style_pad_top(clock_label, 0, 0);
+
+	int size = desk_sleeve_size();
+	if (cover) {
+		int zoom = 256 * size / (int)LV_MAX(cover->header.w, cover->header.h);
+		lv_image_set_src(desk_img, cover);
+		lv_image_set_scale(desk_img, LV_MAX(1, zoom));
+		lv_obj_set_hidden(desk_img_placeholder, true);
+	} else {
+		lv_image_set_src(desk_img, NULL);
+		lv_obj_set_hidden(desk_img_placeholder, false);
+	}
+
+	if (state->live) {
+		scrolltext_set(desk_title, state->metadata.title);
+		scrolltext_set(desk_artist, state->metadata.artist);
+	} else if (state->current_file[0]) {
+		const char *slash = strrchr(state->current_file, '/');
+		scrolltext_set(desk_title, state->metadata.title[0] ? state->metadata.title
+															: (slash ? slash + 1 : state->current_file));
+		scrolltext_set(desk_artist, metadata_shown_artist(&state->metadata));
+	} else {
+		scrolltext_set(desk_title, "");
+		scrolltext_set(desk_artist, "");
+	}
+	refresh_desk_live(state);
+	refresh_clock();
+}
+
+// Back to the screensaver's own layout, from the desk one.
+static void leave_desk_layout(void) {
+	lv_image_set_src(desk_img, NULL);
+	lv_obj_set_hidden(desk_col, true);
+	lv_obj_set_hidden(cover_box, false);
+	lv_obj_set_hidden(info_strip, false);
+	lv_obj_set_hidden(chevron_box, false);
+}
 
 // What refresh_content() last drew, so the tick below can tell an idle moment
 // from a track that changed while the screensaver was up.
@@ -222,6 +333,7 @@ static void clock_timer_cb(lv_timer_t *timer) {
 		return;
 	}
 
+	if (desk_mode) refresh_desk_live(&state);
 	refresh_clock();
 }
 
@@ -319,6 +431,12 @@ static void refresh_content(void) {
 	// title -- it just must not change the picture.
 	shown_cover = player_cover_image(state.live ? state.live_cover : state.current_file);
 
+	if (desk_mode) {
+		refresh_desk(&state, shown_cover);
+		return;
+	}
+	leave_desk_layout();
+
 	if (source == SCREENSAVER_SOURCE_IMAGES) {
 		draw_from_folder();
 		refresh_clock();
@@ -368,7 +486,11 @@ static void refresh_content(void) {
 static void anim_y_cb(void *obj, int32_t v);
 
 void screensaver_show(void) {
-	if (!saver || !enabled || screensaver_is_visible()) {
+	if (!saver || screensaver_is_visible()) {
+		return;
+	}
+	desk_mode = want_desk();
+	if (!enabled && !desk_mode) {
 		return;
 	}
 
@@ -393,6 +515,7 @@ static void finish_hide(void) {
 	// here goes too -- about a megabyte, and the device is in use again, which
 	// is exactly when that megabyte is worth having back.
 	lv_image_set_src(cover_img, NULL);
+	lv_image_set_src(desk_img, NULL);
 	lv_obj_set_style_bg_image_src(info_strip, NULL, 0);
 	drop_image();
 	// The one being prepared goes too. It is another megabyte, the device is in
@@ -435,7 +558,11 @@ static void slide_to(int y) {
 }
 
 bool screensaver_prepare(void) {
-	if (!saver || !enabled) {
+	if (!saver || (!enabled && !want_desk())) {
+		if (saver && screensaver_is_visible() && desk_mode) {
+			// Unplugged with the desk clock up: it is not a desk any more.
+			finish_hide();
+		}
 		return false;
 	}
 	// Called once as the panel goes dark and again as it lights up, and the two
@@ -446,6 +573,7 @@ bool screensaver_prepare(void) {
 	bool waking = power_screen_is_on();
 
 	if (screensaver_is_visible()) {
+		desk_mode = want_desk(); // plugged in or out since it went up
 		collect_next();
 		if (waking) {
 			promote_next();
@@ -455,7 +583,8 @@ bool screensaver_prepare(void) {
 		screensaver_show(); // collects and promotes on its way through
 	}
 
-	if (!waking) {
+	// The next folder picture is only worth decoding for the layout that shows it.
+	if (!waking && !desk_mode) {
 		request_next();
 	}
 	return screensaver_is_visible();
@@ -464,6 +593,15 @@ bool screensaver_prepare(void) {
 void screensaver_release_artwork(void) {
 	if (!cover_img) {
 		return;
+	}
+	// The desk sleeve is always the player's, whatever the source setting.
+	if (desk_img) {
+		lv_image_set_src(desk_img, NULL);
+		if (desk_mode) {
+			shown_cover = NULL;
+			shown_file[0] = '\0';
+			lv_obj_set_hidden(desk_img_placeholder, false);
+		}
 	}
 	if (source == SCREENSAVER_SOURCE_IMAGES) {
 		// Nothing here is the player's: it can free its artwork without this
@@ -545,12 +683,144 @@ static void drag_cb(lv_event_t *e) {
 	}
 }
 
+static void desk_prev_cb(lv_event_t *e) {
+	(void)e;
+	player_key_prev();
+}
+
+static void desk_play_cb(lv_event_t *e) {
+	(void)e;
+	player_key_play_pause();
+	device_state_t state;
+	device_state_get(&state);
+	refresh_desk_live(&state);
+}
+
+static void desk_next_cb(lv_event_t *e) {
+	(void)e;
+	player_key_next();
+}
+
+static lv_obj_t *desk_button(lv_obj_t *row, const lv_image_dsc_t *glyph, int size, lv_event_cb_t cb, bool filled) {
+	lv_obj_t *btn = lv_button_create(row);
+	lv_obj_set_size(btn, size, size);
+	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
+	lv_obj_set_style_bg_opa(btn, filled ? LV_OPA_90 : LV_OPA_TRANSP, 0);
+	lv_obj_set_style_bg_opa(btn, filled ? LV_OPA_70 : LV_OPA_20, LV_STATE_PRESSED);
+	lv_obj_set_style_border_width(btn, 0, 0);
+	lv_obj_set_style_shadow_width(btn, 0, 0);
+	lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_t *icon = lv_image_create(btn);
+	lv_image_set_src(icon, glyph);
+	lv_obj_set_style_image_recolor(icon, filled ? lv_color_hex(0x151829) : lv_color_white(), 0);
+	lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
+	lv_obj_center(icon);
+	return icon;
+}
+
+// The desk layout, top to bottom: the time, the charge, the sleeve, the
+// credits, the position, the transport and the way out. Everything not a
+// button lets a press through to the saver, where the swipe up lives.
+static void build_desk(gui_config_t *cfg) {
+	(void)cfg;
+	desk_col = lv_obj_create(saver);
+	lv_obj_remove_style_all(desk_col);
+	lv_obj_set_size(desk_col, screen_w, screen_h);
+	lv_obj_set_style_pad_hor(desk_col, 36, 0);
+	lv_obj_set_style_pad_top(desk_col, 26, 0);
+	lv_obj_set_style_pad_bottom(desk_col, 14, 0);
+	lv_obj_set_flex_flow(desk_col, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(desk_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_scrollable(desk_col, false);
+	lv_obj_set_event_bubble(desk_col, true);
+	lv_obj_set_hidden(desk_col, true);
+
+	lv_obj_t *status = lv_obj_create(desk_col);
+	lv_obj_remove_style_all(status);
+	lv_obj_set_size(status, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(status, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(status, 6, 0);
+	lv_obj_set_style_margin_bottom(status, 18, 0);
+	lv_obj_set_event_bubble(status, true);
+	desk_status_icon = lv_image_create(status);
+	lv_image_set_src(desk_status_icon, &icon_battery_charging_bolt);
+	lv_obj_set_style_image_recolor(desk_status_icon, lv_color_hex(0x7BE0A8), 0);
+	lv_obj_set_style_image_recolor_opa(desk_status_icon, LV_OPA_COVER, 0);
+	desk_status_label = lv_label_create(status);
+	lv_obj_set_style_text_font(desk_status_label, &font_ui_22, 0);
+	lv_obj_set_style_text_color(desk_status_label, lv_color_hex(0xD8DAE8), 0);
+
+	int size = desk_sleeve_size();
+	lv_obj_t *frame = lv_obj_create(desk_col);
+	lv_obj_remove_style_all(frame);
+	lv_obj_set_size(frame, size, size);
+	lv_obj_set_style_radius(frame, 14, 0);
+	lv_obj_set_style_clip_corner(frame, true, 0);
+	lv_obj_set_event_bubble(frame, true);
+	desk_img_placeholder = lv_image_create(frame);
+	lv_image_set_src(desk_img_placeholder, &ribbon_midnight);
+	lv_obj_set_size(desk_img_placeholder, lv_pct(100), lv_pct(100));
+	lv_image_set_inner_align(desk_img_placeholder, LV_IMAGE_ALIGN_COVER);
+	lv_obj_set_style_image_opa(desk_img_placeholder, LV_OPA_60, 0);
+	desk_img = lv_image_create(frame);
+	lv_obj_set_size(desk_img, lv_pct(100), lv_pct(100));
+	lv_image_set_inner_align(desk_img, LV_IMAGE_ALIGN_CENTER);
+
+	desk_title = lv_label_create(desk_col);
+	lv_obj_set_width(desk_title, lv_pct(100));
+	lv_obj_set_style_margin_top(desk_title, 16, 0);
+	lv_obj_set_style_text_font(desk_title, &font_ui_32, 0);
+	lv_obj_set_style_text_color(desk_title, lv_color_white(), 0);
+	lv_obj_set_style_text_align(desk_title, LV_TEXT_ALIGN_CENTER, 0);
+	scrolltext_apply(desk_title);
+
+	desk_artist = lv_label_create(desk_col);
+	lv_obj_set_width(desk_artist, lv_pct(100));
+	lv_obj_set_style_text_font(desk_artist, &font_ui_22, 0);
+	lv_obj_set_style_text_color(desk_artist, lv_color_hex(0xC4C5D6), 0);
+	lv_obj_set_style_text_align(desk_artist, LV_TEXT_ALIGN_CENTER, 0);
+	scrolltext_apply(desk_artist);
+
+	desk_bar = lv_bar_create(desk_col);
+	lv_obj_set_size(desk_bar, lv_pct(100), 5);
+	lv_obj_set_style_margin_top(desk_bar, 12, 0);
+	lv_bar_set_range(desk_bar, 0, 1000);
+	lv_obj_set_style_radius(desk_bar, 3, 0);
+	lv_obj_set_style_radius(desk_bar, 3, LV_PART_INDICATOR);
+	lv_obj_set_style_bg_color(desk_bar, lv_color_white(), 0);
+	lv_obj_set_style_bg_opa(desk_bar, LV_OPA_20, 0);
+	lv_obj_set_style_bg_color(desk_bar, lv_color_white(), LV_PART_INDICATOR);
+	lv_obj_set_style_bg_opa(desk_bar, LV_OPA_80, LV_PART_INDICATOR);
+	lv_obj_set_event_bubble(desk_bar, true);
+
+	lv_obj_t *row = lv_obj_create(desk_col);
+	lv_obj_remove_style_all(row);
+	lv_obj_set_size(row, lv_pct(100), 76);
+	lv_obj_set_style_margin_top(row, 10, 0);
+	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_event_bubble(row, true);
+	desk_button(row, &icon_skip_back, 64, desk_prev_cb, false);
+	desk_play_icon = desk_button(row, &icon_play, 76, desk_play_cb, true);
+	desk_button(row, &icon_skip_forward, 64, desk_next_cb, false);
+
+	lv_obj_t *hint = lv_label_create(desk_col);
+	lv_label_set_text(hint, tr("deskclock_dismiss"));
+	lv_obj_set_style_margin_top(hint, 6, 0);
+	lv_obj_set_style_text_font(hint, &font_ui_16, 0);
+	lv_obj_set_style_text_color(hint, lv_color_white(), 0);
+	lv_obj_set_style_text_opa(hint, LV_OPA_60, 0);
+}
+
 void screensaver_init(gui_config_t *cfg) {
 	screen_w = cfg->screen_width;
 	screen_h = cfg->screen_height;
 
 	screensaver_set_card_root(cfg->sd_root_path);
 	enabled = config_get_bool("screen", "screensaver", false);
+	desk_clock = config_get_bool("screen", "desk_clock", false);
 	source = config_get_int("screen", "screensaver_source", SCREENSAVER_SOURCE_ALBUM) == SCREENSAVER_SOURCE_IMAGES
 				 ? SCREENSAVER_SOURCE_IMAGES
 				 : SCREENSAVER_SOURCE_ALBUM;
@@ -643,7 +913,7 @@ void screensaver_init(gui_config_t *cfg) {
 	// does nothing, since the screensaver is only dismissed by dragging -- so it
 	// is not clickable and a finger landing on it talks to the saver underneath,
 	// where the drag gesture lives.
-	lv_obj_t *chevron_btn = lv_obj_create(saver);
+	lv_obj_t *chevron_btn = chevron_box = lv_obj_create(saver);
 	lv_obj_set_size(chevron_btn, 80, 52);
 	lv_obj_align(chevron_btn, LV_ALIGN_BOTTOM_MID, 0, -4);
 	lv_obj_set_style_bg_opa(chevron_btn, LV_OPA_TRANSP, 0);
@@ -663,6 +933,8 @@ void screensaver_init(gui_config_t *cfg) {
 	// One second, not ten: the clock only needs a minute's resolution, but the
 	// same tick is what notices a track change, and a screensaver that shows
 	// the previous song for ten seconds is a screensaver that looks broken.
+	build_desk(cfg);
+
 	clock_timer = lv_timer_create(clock_timer_cb, 1000, NULL);
 	lv_timer_pause(clock_timer);
 	// It is drawn into the framebuffer before the blank so the next wake opens

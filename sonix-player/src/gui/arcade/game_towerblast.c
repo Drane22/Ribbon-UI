@@ -1,8 +1,11 @@
 #include "arcade_scene.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/theme.h"
+#include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,12 +50,12 @@ typedef struct {
 		int depth;
 		bool active;
 	} breaks[BREAK_SLOTS];
-	float angle, ball_y, velocity, camera, time_s;
+	float angle, ang_vel, drag_dt, ball_y, velocity, camera, time_s;
 	int route_gap, route_stride, route_left;
 	int depth, stage, stage_pos, freefall, last_touch;
-	bool dragging, broken;
+	bool dragging, broken, config_dirty, checkpoint_saved;
 	float painted_angle, painted_camera;
-	int painted_depth, painted_ball;
+	int painted_depth, painted_ball, painted_beat;
 	uint16_t behind_ball[BALL_DIAMETER][BALL_DIAMETER];
 	bool saved_ball, painted_broken, painted_fireball;
 	arcade_particles_t sparks;
@@ -171,24 +174,181 @@ static void sync_hud(arcade_shell_t *s, const tower_t *g) {
 	arcade_shell_set_sub_hud(s, sub);
 }
 
-static void populate_stage_floors(tower_t *g) {
+static void populate_floors_from(tower_t *g, int start_pos) {
 	for (int i = 0; i < FLOORS; i++) {
-		g->floors[i] = build_floor(g, g->stage, i);
+		g->floors[i] = build_floor(g, g->stage, start_pos + i);
 	}
 }
 
-static void reset(arcade_shell_t *s, void *ctx) {
+static void populate_stage_floors(tower_t *g) { populate_floors_from(g, 0); }
+
+static bool parse_i32_field(const char **pp, char sep, long min_v, long max_v, int *out) {
+	const char *p = *pp;
+	if (sep && *p++ != sep) return false;
+	if (*p == '-') {
+		if (p[1] < '0' || p[1] > '9') return false;
+	} else if (*p < '0' || *p > '9') {
+		return false;
+	}
+	char *end;
+	errno = 0;
+	long v = strtol(p, &end, 10);
+	if (errno == ERANGE || v < min_v || v > max_v) return false;
+	*pp = end;
+	*out = (int)v;
+	return true;
+}
+
+static bool parse_u32_nz_field(const char **pp, char sep, uint32_t *out) {
+	const char *p = *pp;
+	if (sep && *p++ != sep) return false;
+	if (*p < '0' || *p > '9') return false;
+	char *end;
+	errno = 0;
+	unsigned long v = strtoul(p, &end, 10);
+	if (errno == ERANGE || v == 0 || v > UINT32_MAX) return false;
+	*pp = end;
+	*out = (uint32_t)v;
+	return true;
+}
+
+static void save_tower_state(arcade_shell_t *s, tower_t *g) {
+	if (!s || g->broken || (g->stage <= 1 && g->stage_pos <= 0)) return;
+	char buf[96];
+	int n = snprintf(buf, sizeof(buf), "v1:%d,%d,%d,%lu,%d,%d,%d", g->stage, g->stage_pos, arcade_shell_score(s),
+					 (unsigned long)g->rng, g->route_gap, g->route_stride, g->route_left);
+	bool ok = n > 0 && (size_t)n < sizeof(buf);
+	config_set("arcade", "towerblast_state", ok ? buf : "");
+	config_set_int("arcade", "towerblast_saved", ok ? 1 : 0);
+	g->config_dirty = true;
+	g->checkpoint_saved = ok;
+}
+
+static void clear_tower_saved(tower_t *g) {
+	if (config_get_int("arcade", "towerblast_saved", 0) != 0) {
+		config_set_int("arcade", "towerblast_saved", 0);
+		config_set("arcade", "towerblast_state", "");
+		if (g) g->config_dirty = true;
+	}
+	if (g) g->checkpoint_saved = false;
+}
+
+static bool load_tower_state(tower_t *g, int *score_out) {
+	if (config_get_int("arcade", "towerblast_saved", 0) == 0) return false;
+	const char *p = config_get("arcade", "towerblast_state", "");
+	if (strncmp(p, "v1:", 3) != 0) return false;
+	p += 3;
+
+	int stage, stage_pos, score, route_gap, route_stride, route_left;
+	uint32_t rng;
+	if (!parse_i32_field(&p, 0, 1, 100000, &stage)) return false;
+	if (!parse_i32_field(&p, ',', 0, STAGE_FLOORS, &stage_pos)) return false;
+	if (!parse_i32_field(&p, ',', 0, INT_MAX, &score)) return false;
+	if (!parse_u32_nz_field(&p, ',', &rng)) return false;
+	if (!parse_i32_field(&p, ',', 0, SECTORS - 1, &route_gap)) return false;
+	if (!parse_i32_field(&p, ',', -3, 3, &route_stride)) return false;
+	if (!parse_i32_field(&p, ',', 0, STAGE_FLOORS, &route_left)) return false;
+	if (*p != '\0' || (stage <= 1 && stage_pos <= 0)) return false;
+
+	g->stage = stage;
+	g->stage_pos = stage_pos;
+	g->rng = rng;
+	g->route_gap = route_gap;
+	g->route_stride = route_stride;
+	g->route_left = route_left;
+	if (score_out) *score_out = score;
+	return true;
+}
+
+static void align_safe_landing(tower_t *g) {
+	if (g->floors[0].is_goal || landing_material(g) == FLOOR_SAFE) return;
+	for (int s = 0; s < SECTORS; s++) {
+		g->angle = wrap(TAU * 0.25f - ((float)s + 0.5f) * (TAU / (float)SECTORS));
+		if (landing_material(g) == FLOOR_SAFE &&
+			material(&g->floors[0], (s + SECTORS - 1) % SECTORS, 0.0f) == FLOOR_SAFE &&
+			material(&g->floors[0], (s + 1) % SECTORS, 0.0f) == FLOOR_SAFE) {
+			return;
+		}
+	}
+	for (int s = 0; s < SECTORS; s++) {
+		g->angle = wrap(TAU * 0.25f - ((float)s + 0.5f) * (TAU / (float)SECTORS));
+		if (landing_material(g) == FLOOR_SAFE) return;
+	}
+}
+
+static void enter_attract(arcade_shell_t *s, void *ctx) {
 	tower_t *g = ctx;
 	*g = (tower_t){
 		.ball_y = -27.0f,
 		.stage = 1,
 		.stage_pos = 0,
 		.painted_depth = -1,
+		.painted_beat = -1,
 		.rng = arcade_rng_seed(),
 	};
 	arcade_particles_clear(&g->sparks);
 	populate_stage_floors(g);
 	sync_hud(s, g);
+}
+
+static void start_fresh(arcade_shell_t *s, void *ctx) {
+	tower_t *g = ctx;
+	enter_attract(s, ctx);
+	clear_tower_saved(g);
+}
+
+bool game_towerblast_has_saved(void) {
+	tower_t saved = {0};
+	return load_tower_state(&saved, NULL);
+}
+
+static bool tower_has_saved(const void *ctx) {
+	(void)ctx;
+	return game_towerblast_has_saved();
+}
+
+static void resume_saved(arcade_shell_t *s, void *ctx) {
+	tower_t *g = ctx;
+	*g = (tower_t){
+		.ball_y = -27.0f,
+		.stage = 1,
+		.painted_depth = -1,
+		.painted_beat = -1,
+		.rng = arcade_rng_seed(),
+	};
+	arcade_particles_clear(&g->sparks);
+	int saved_score = 0;
+	if (load_tower_state(g, &saved_score)) {
+		g->checkpoint_saved = true;
+		populate_floors_from(g, g->stage_pos);
+		align_safe_landing(g);
+		arcade_shell_restore_score(s, saved_score);
+		sync_hud(s, g);
+	} else {
+		start_fresh(s, ctx);
+	}
+}
+
+static void cancel(arcade_shell_t *s, void *ctx) {
+	(void)s;
+	tower_t *g = ctx;
+	g->dragging = false;
+	g->ang_vel = 0.0f;
+	g->drag_dt = 0.0f;
+}
+
+static void leave(arcade_shell_t *s, void *ctx) {
+	tower_t *g = ctx;
+	arcade_particles_clear(&g->sparks);
+	cancel(s, ctx);
+	if (s && arcade_shell_state(s) != ARCADE_ST_TITLE && !g->broken && (g->stage > 1 || g->stage_pos > 0) &&
+		!g->checkpoint_saved) {
+		save_tower_state(s, g);
+	}
+	if (g->config_dirty) {
+		config_save();
+		g->config_dirty = false;
+	}
 }
 
 static void ring_angles(float angle, float cs[FACETS + 1], float sn[FACETS + 1]) {
@@ -212,6 +372,7 @@ static void pass_floor(tower_t *g) {
 	g->depth++;
 	g->ball_y -= SPACING;
 	g->camera -= SPACING;
+	g->checkpoint_saved = false;
 
 	if (g->floors[0].is_goal) {
 		g->stage++;
@@ -238,12 +399,37 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 	if (g->broken) return;
 
 	bool demo = arcade_shell_state(s) == ARCADE_ST_TITLE;
-	if (demo) g->angle = wrap(g->angle + dt * 0.96f);
+	if (demo) {
+		g->angle = wrap(g->angle + dt * 0.96f);
+	} else if (g->dragging) {
+		g->drag_dt += dt;
+		if (g->drag_dt > 0.04f) {
+			g->ang_vel *= expf(-14.0f * dt);
+			if (fabsf(g->ang_vel) < 0.05f) g->ang_vel = 0.0f;
+		}
+	} else if (g->ang_vel != 0.0f) {
+		g->angle = wrap(g->angle + g->ang_vel * dt);
+		g->ang_vel *= expf(-9.5f * dt);
+		if (fabsf(g->ang_vel) < 0.05f) g->ang_vel = 0.0f;
+	}
+
 	g->velocity = fminf(325.0f, g->velocity + 345.0f * dt);
 	g->ball_y += g->velocity * dt;
-	// Follow the descent, never pan to a floor the ball has yet to approach.
-	float target = fminf(0.0f, g->ball_y);
-	if (target > g->camera) g->camera += (target - g->camera) * fminf(1.0f, dt * 8.0f);
+
+	// Follow the descent, tightening follow and adding slight downward lookahead during fast freefall
+	// so upcoming danger rings remain clearly visible on both 720px and 800px panels.
+	float follow = g->freefall >= 2 ? 16.0f : 9.5f;
+	float lookahead = 0.0f;
+	if (g->freefall >= 2 || g->velocity > 210.0f) {
+		lookahead = fminf(18.0f, (g->freefall >= 2 ? 10.0f : 0.0f) + fmaxf(0.0f, g->velocity - 180.0f) * 0.055f);
+	}
+	float target = fminf(0.0f, g->ball_y) + lookahead;
+	if (target > g->camera) {
+		g->camera += (target - g->camera) * fminf(1.0f, dt * follow);
+	} else if (g->camera > 0.0f) {
+		float rest = fmaxf(0.0f, target);
+		if (g->camera > rest) g->camera += (rest - g->camera) * fminf(1.0f, dt * 7.5f);
+	}
 
 	// Fireball trail embers while plummeting through 3+ consecutive gaps
 	if (g->freefall >= 3 && g->velocity > 80.0f) {
@@ -265,6 +451,7 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 			arcade_shell_set_score(s, arcade_shell_score(s) + 10 * g->stage);
 			arcade_shell_show_callout(s, tr("arcade_level_clear"), lv_color_hex(0xF7C552));
 			sync_hud(s, g);
+			save_tower_state(s, g);
 		}
 		return;
 	}
@@ -277,16 +464,24 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 			arcade_sfx_play_pitch(g->freefall >= 3 ? ARCADE_SFX_COMBO : ARCADE_SFX_POP, LV_MIN(7, g->freefall));
 		}
 		pass_floor(g);
-		sync_hud(s, g);
+		if (!demo) {
+			sync_hud(s, g);
+			save_tower_state(s, g);
+		}
 		return;
 	}
 
 	// Fireball Smash: falling through 3+ gaps shatters ANY ring (including Danger!) on impact!
 	if (g->freefall >= 3) {
 		int mul = LV_MIN(8, g->freefall);
+		float smash_y = (float)CONTACT_Y + 2.0f * (float)(g->depth * SPACING);
 		g->freefall = 0;
 		pass_floor(g);
 		g->velocity = 95.0f;
+		arcade_particles_spawn_ring(&g->sparks, (float)BALL_X, smash_y, (float)BALL_RADIUS + 4.0f, 340.0f, 0.36f,
+									0xFFE4);
+		arcade_particles_spawn_burst(&g->sparks, (float)BALL_X, smash_y, 10, 45.0f, 155.0f, 130.0f, 2.8f, 0.34f,
+									 0xFD20, 0);
 		if (!demo) {
 			arcade_sfx_play(ARCADE_SFX_SMASH);
 			arcade_shell_set_score(s, arcade_shell_score(s) + mul);
@@ -294,6 +489,7 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 			snprintf(msg, sizeof(msg), tr("arcade_combo"), mul);
 			arcade_shell_show_callout(s, msg, lv_color_hex(0xFF9E44));
 			sync_hud(s, g);
+			save_tower_state(s, g);
 		}
 		return;
 	}
@@ -301,7 +497,12 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 	g->freefall = 0;
 	if (mat == FLOOR_DANGER && !demo) {
 		g->broken = true;
+		g->ang_vel = 0.0f;
 		g->ball_y = 0.0f;
+		clear_tower_saved(g);
+		// Written when the game-over card appears (arcade shell), not here in
+		// the middle of the crash animation.
+		g->config_dirty = true;
 		arcade_particles_spawn_burst(&g->sparks, (float)BALL_X, CONTACT_Y + 2.0f * g->depth * SPACING, 14, 25.0f, 95.0f, 140.0f, 2.5f, 0.42f,
 									 0xFB2F, 0);
 		arcade_shell_trigger_game_over(s, 260);
@@ -320,17 +521,33 @@ static void touch(arcade_shell_t *s, void *ctx, bool down, int x, int y) {
 	tower_t *g = ctx;
 	g->dragging = down;
 	g->last_touch = x;
+	if (down) {
+		g->ang_vel = 0.0f;
+		g->drag_dt = 0.0f;
+	}
 }
 
 static void drag(arcade_shell_t *s, void *ctx, int x, int y) {
 	(void)y;
 	tower_t *g = ctx;
-	if (g->dragging) g->angle = wrap(g->angle + (float)(x - g->last_touch) * TAU / (float)arcade_shell_width(s));
+	if (g->dragging) {
+		int w = arcade_shell_width(s);
+		if (w <= 0) w = 480;
+		int dx = x - g->last_touch;
+		if (dx != 0) {
+			float delta = (float)dx * (1.55f * TAU / (float)w);
+			g->angle = wrap(g->angle + delta);
+			float sample_dt = g->drag_dt > 0.0f ? LV_CLAMP(1.0f / 120.0f, g->drag_dt, 0.05f) : (1.0f / 30.0f);
+			float inst_vel = delta / sample_dt;
+			g->ang_vel = LV_CLAMP(-7.5f, 0.35f * g->ang_vel + 0.65f * inst_vel, 7.5f);
+			g->drag_dt = 0.0f;
+		}
+	}
 	g->last_touch = x;
 }
 
 static void draw_ring(arcade_fb_t *fb, const floor_t *f, const float *cs, const float *sn, float y,
-					  bool front, float material_time, float progress) {
+					  bool front, float material_time, float progress, float beat) {
 	if (y + RING_RISE + RING_DEPTH + 120 * progress < 0 || y - RING_RISE - 40 * progress >= fb->h) return;
 	if (progress == 0.0f && !f->is_goal && f->gap_width > 0) {
 		// Close the two cut ends of the ring wherever the opening faces the player.
@@ -347,6 +564,9 @@ static void draw_ring(arcade_fb_t *fb, const floor_t *f, const float *cs, const 
 			arcade_fb_fill_quad(fb, cap_x, cap_y, arcade_blend565(color, 0, 142), 255);
 		}
 	}
+
+	uint8_t top_rim_a = (uint8_t)LV_CLAMP(120, 120 + (int)(beat * 95.0f), 235);
+	uint8_t inner_rim_a = beat > 0.05f ? (uint8_t)LV_MIN(85, (int)(beat * 75.0f)) : 0;
 
 	for (int k = 0; k < FACETS; k++) {
 		sector_t m = material(f, k / SUBDIV, material_time);
@@ -394,7 +614,10 @@ static void draw_ring(arcade_fb_t *fb, const floor_t *f, const float *cs, const 
 		} else {
 			arcade_fb_fill_quad(fb, x, top, arcade_blend565(c, 0xffff, (uint8_t)(32 - 18 * cs[k])), 255);
 		}
-		arcade_fb_draw_line_thick(fb, (int)x[0], (int)top[0], (int)x[1], (int)top[1], 1, 0xffff, 120);
+		arcade_fb_draw_line_thick(fb, (int)x[0], (int)top[0], (int)x[1], (int)top[1], 1, 0xffff, top_rim_a);
+		if (inner_rim_a > 0 && near) {
+			arcade_fb_draw_line_thick(fb, (int)x[3], (int)top[3], (int)x[2], (int)top[2], 1, 0xffff, inner_rim_a);
+		}
 		if (m == FLOOR_DANGER && (k % 2 == 0)) {
 			arcade_fb_draw_line_thick(fb, x[3] + 0.14f * (x[0] - x[3]), top[3] + 0.14f * (top[0] - top[3]),
 									  x[2] + 0.86f * (x[1] - x[2]), top[2] + 0.86f * (top[1] - top[2]),
@@ -403,7 +626,7 @@ static void draw_ring(arcade_fb_t *fb, const floor_t *f, const float *cs, const 
 	}
 }
 
-static void draw_stage(arcade_fb_t *fb, const tower_t *g) {
+static void draw_stage(arcade_fb_t *fb, const tower_t *g, float beat) {
 	float cs[FACETS + 1], sn[FACETS + 1];
 	ring_angles(g->angle, cs, sn);
 	scene_backdrop(fb, scene_cliffs, 0, fb->h - 1);
@@ -417,16 +640,23 @@ static void draw_stage(arcade_fb_t *fb, const tower_t *g) {
 				memcpy(fb->pixels + y*fb->w + BALL_X - CORE_RADIUS,
 					   stone_column + row * (2*CORE_RADIUS + 1), (2*CORE_RADIUS + 1) * sizeof(uint16_t));
 			}
+			if (beat > 0.02f) {
+				uint8_t rim_a = (uint8_t)LV_MIN(110, (int)(beat * 105.0f));
+				arcade_fb_vline(fb, BALL_X - CORE_RADIUS, 0, fb->h - 1, 0xDF7F, rim_a);
+				arcade_fb_vline(fb, BALL_X - CORE_RADIUS + 1, 0, fb->h - 1, 0xFFFF, (uint8_t)(rim_a / 2));
+				arcade_fb_vline(fb, BALL_X + CORE_RADIUS, 0, fb->h - 1, 0x9D39, (uint8_t)(rim_a * 2 / 3));
+			}
 		}
 		for (int i = 0; i < BREAK_SLOTS; i++) {
 			if (!g->breaks[i].active) continue;
 			float y = CONTACT_Y - RING_RISE + 2 * ((g->breaks[i].depth - g->depth) * SPACING - g->camera);
 			float progress = (g->time_s - g->breaks[i].started) / BREAK_SECONDS;
-			draw_ring(fb, &g->breaks[i].floor, g->breaks[i].cs, g->breaks[i].sn, y, front, g->breaks[i].started, progress);
+			draw_ring(fb, &g->breaks[i].floor, g->breaks[i].cs, g->breaks[i].sn, y, front, g->breaks[i].started,
+					  progress, beat);
 		}
 		for (int i = 0; i < FLOORS; i++) {
 			float y = CONTACT_Y - RING_RISE + 2 * (i * SPACING - g->camera);
-			draw_ring(fb, &g->floors[i], cs, sn, y, front, g->time_s, 0);
+			draw_ring(fb, &g->floors[i], cs, sn, y, front, g->time_s, 0, beat);
 		}
 	}
 
@@ -443,14 +673,17 @@ static void render(arcade_shell_t *s, void *ctx, bool full) {
 	tower_t *g = ctx;
 	arcade_fb_t *fb = arcade_shell_fb(s);
 	int y = (int)lroundf((float)(CONTACT_Y - BALL_RADIUS) + 2 * (g->ball_y - g->camera));
+	float beat = LV_CLAMP(0.0f, arcade_shell_music_pulse(s), 1.0f);
+	int beat_q = (int)lroundf(beat * 8.0f);
 	bool fireball = g->freefall >= 3;
-	bool dynamic_stage = particles_alive(&g->sparks) || any_moving_floor(g) || fireball;
+	bool dynamic_stage = particles_alive(&g->sparks) || any_moving_floor(g) || g->freefall > 0;
 
 	for (int i = 0; i < BREAK_SLOTS; i++) dynamic_stage |= g->breaks[i].active;
 	if (full || !g->saved_ball || dynamic_stage || g->painted_angle != g->angle || g->painted_depth != g->depth ||
-		lroundf(2 * g->painted_camera) != lroundf(2 * g->camera)) {
+		lroundf(2 * g->painted_camera) != lroundf(2 * g->camera) || abs(beat_q - g->painted_beat) >= 2) {
 		arcade_fb_mark_full(fb);
-		draw_stage(fb, g);
+		draw_stage(fb, g, beat);
+		g->painted_beat = beat_q;
 	} else if (g->saved_ball) {
 		if (g->painted_ball == y && g->painted_broken == g->broken && g->painted_fireball == fireball) return;
 		for (int row = 0; row < BALL_DIAMETER; row++)
@@ -466,6 +699,22 @@ static void render(arcade_shell_t *s, void *ctx, bool full) {
 			for (int row = 0; row < BALL_DIAMETER; row++)
 				memcpy(g->behind_ball[row], fb->pixels + (y - BALL_RADIUS + row) * fb->w + BALL_X - BALL_RADIUS,
 					   sizeof(g->behind_ball[row]));
+		}
+		if (!g->broken && g->freefall >= 1) {
+			const float top_ang = -TAU * 0.25f;
+			if (g->freefall == 1) {
+				arcade_fb_draw_ring(fb, BALL_X, y, BALL_RADIUS + 4, BALL_RADIUS + 6, 0x2104, 95);
+				arcade_fb_draw_arc(fb, BALL_X, y, BALL_RADIUS + 3, BALL_RADIUS + 6, top_ang, top_ang + TAU / 3.0f,
+								   0xFD64, 235);
+			} else if (g->freefall == 2) {
+				arcade_fb_draw_ring(fb, BALL_X, y, BALL_RADIUS + 4, BALL_RADIUS + 6, 0x2104, 105);
+				arcade_fb_draw_arc(fb, BALL_X, y, BALL_RADIUS + 3, BALL_RADIUS + 7, top_ang,
+								   top_ang + 2.0f * TAU / 3.0f, 0xFE28, 248);
+			} else {
+				int pulse_r = (int)(1.5f + 1.5f * arcade_sin_ang(g->time_s * 22.0f));
+				arcade_fb_draw_arc(fb, BALL_X, y, BALL_RADIUS + 2, BALL_RADIUS + 8 + pulse_r, 0.0f, TAU, 0xFD20, 155);
+				arcade_fb_draw_arc(fb, BALL_X, y, BALL_RADIUS + 3, BALL_RADIUS + 6, 0.0f, TAU, 0xFFF2, 245);
+			}
 		}
 		scene_sphere(fb, BALL_X, y, BALL_RADIUS, fireball ? 0xfb40 : (g->broken ? 0xe9e8 : 0x235e));
 	}
@@ -489,12 +738,17 @@ void game_towerblast_open(gui_config_t *cfg) {
 		.use_framebuffer = true,
 		.compact_scene = false,
 		.dark_backdrop = true,
-		.on_enter = reset,
-		.on_start = reset,
+		.music_reactive = true,
+		.on_enter = enter_attract,
+		.on_exit = leave,
+		.on_start = start_fresh,
+		.has_saved_run = tower_has_saved,
+		.on_resume_saved = resume_saved,
 		.on_step = step,
 		.on_render = render,
 		.on_touch = touch,
 		.on_drag = drag,
+		.on_cancel = cancel,
 	};
 	if (!shell) shell = arcade_shell_create(cfg, &ops, &tower);
 	arcade_shell_open(shell);

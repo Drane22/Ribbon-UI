@@ -12,6 +12,8 @@
 #include "src/gui/arcade/game_prism.h"
 #include "src/gui/arcade/game_word.h"
 #include "src/gui/flappybird/flappybird.h"
+#include "src/gui/arcade/game_relicgrid.h"
+#include "src/gui/arcade/game_ribbondrop.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/gearboy/gearboypage.h"
 #include "src/gui/nowplaying/player.h"
@@ -40,6 +42,10 @@ static const arcade_card_t collection[] = {
 	 game_towerblast_open},
 	{"orbit", "game_orbit", "game_orbit_desc", &icon_atelier_orbit, 0x152428, 0xe0f4f6, game_orbit_open},
 	{"prism", "game_prism", "game_prism_desc", &icon_atelier_prism, 0x201930, 0xeee8fc, game_prism_open},
+	{"ribbondrop", "game_ribbondrop", "game_ribbondrop_desc", &icon_atelier_ribbondrop, 0x1d2238, 0xe9ecfb,
+	 game_ribbondrop_open},
+	{"relicgrid", "game_relicgrid", "game_relicgrid_desc", &icon_atelier_relicgrid, 0x241a2e, 0xf1e9f8,
+	 game_relicgrid_open},
 };
 
 typedef struct {
@@ -76,6 +82,11 @@ static void word_card_cb(lv_event_t *e) {
 	}
 	game_word_open(hub_config);
 }
+
+// Flappy Bird is its own page, not an arcade shell game, but its card carries
+// the same medals and best score; the descriptor is only for that.
+static const arcade_card_t flappy_card = {"flappybird", "flappy_bird", "games_flappy_desc", &icon_hub_flappy_bird,
+										  0x261f15, 0xf7eed7, NULL};
 
 static void flappy_card_cb(lv_event_t *e) {
 	(void)e;
@@ -258,11 +269,7 @@ static lv_obj_t *add_tile_card(lv_obj_t *row, int tile_w, const lv_image_dsc_t *
 	lv_obj_set_event_bubble(badge, true);
 
 	lv_obj_t *icon = lv_image_create(badge);
-	theme_bind_artwork(icon, glyph);
-	if (!game) {
-		lv_obj_set_size(icon, 48, 48);
-		lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_STRETCH);
-	}
+	theme_bind_artwork(icon, glyph); // every badge glyph is generated at the size it is drawn
 	lv_obj_center(icon);
 	lv_obj_set_event_bubble(icon, true);
 
@@ -390,8 +397,7 @@ static void add_word_feature(lv_obj_t *parent) {
 
 
 	lv_obj_t *art = lv_image_create(card);
-	theme_bind_artwork(art, &icon_atelier_word);
-	lv_image_set_scale(art, 385);
+	theme_bind_artwork(art, &icon_atelier_word_banner); // drawn at its own size: see svg_to_lvgl.py
 	lv_obj_align(art, LV_ALIGN_RIGHT_MID, -24, 6);
 
 	word_status_pill = lv_obj_create(card);
@@ -461,11 +467,11 @@ void gameshub_init(gui_config_t *cfg) {
 
 	settingsrow_heading(container, "games_featured");
 	lv_obj_t *classics_row = make_pair_row(container, col_gap);
-	add_tile_card(classics_row, tile_w, &icon_menu_flappy_bird, "flappy_bird", "games_flappy_desc",
-				  lv_color_make(38, 33, 21), lv_color_make(247, 238, 215), NULL, flappy_card_cb);
+	add_tile_card(classics_row, tile_w, &icon_hub_flappy_bird, "flappy_bird", "games_flappy_desc",
+				  lv_color_make(38, 33, 21), lv_color_make(247, 238, 215), &flappy_card, flappy_card_cb);
 
 #if GB_CORE
-	add_tile_card(classics_row, tile_w, &icon_menu_gearboy, "gearboy", "games_gearboy_desc",
+	add_tile_card(classics_row, tile_w, &icon_hub_gearboy, "gearboy", "games_gearboy_desc",
 				  lv_color_make(26, 32, 47), lv_color_make(233, 241, 252), NULL, gameboy_card_cb);
 #endif
 

@@ -782,4 +782,166 @@ int library_queue_load_extra(char ***paths_out, int **slots_out);
 int library_queue_load(char ***paths_out, int *index_out, bool *custom_out);
 void library_queue_free(char **paths, int count);
 
+// ---------------------------------------------------------------------------
+// Listening stats & Ribbon recap storage
+// ---------------------------------------------------------------------------
+
+#define LIBRARY_STATS_TOP_TRACKS_MAX 5
+#define LIBRARY_STATS_MAX_BUCKETS 12
+#define LIBRARY_STATS_MAX_MONTHS 120
+#define LIBRARY_STATS_MAX_YEARS 32
+
+typedef void (*library_close_hook_t)(void);
+void library_add_close_hook(library_close_hook_t hook);
+
+typedef enum {
+	LIBRARY_STATS_COMMIT_OK = 0,
+	LIBRARY_STATS_COMMIT_DUPLICATE,
+	LIBRARY_STATS_COMMIT_CARD_MISMATCH,
+	LIBRARY_STATS_COMMIT_ERROR,
+} library_stats_commit_result_t;
+
+typedef struct {
+	int day; // YYYYMMDD local calendar date (> 0)
+	const char *path;
+	int seconds;
+	int plays;
+	const char *title;
+	const char *artist;
+	const char *album;
+} library_stats_daily_row_t;
+
+typedef enum {
+	LIBRARY_STATS_PERIOD_MONTH = 0, // key = YYYYMM
+	LIBRARY_STATS_PERIOD_YEAR = 1,  // key = YYYY
+} library_stats_period_kind_t;
+
+typedef struct {
+	char path[512];
+	char title[256];
+	char artist[256];
+	char album[256];
+	int64_t plays;
+	int64_t seconds;
+	bool available;
+} library_stats_track_row_t;
+
+typedef struct {
+	char name[256];
+	char art_path[512];
+	int64_t seconds;
+	int minutes;
+	int64_t plays;
+	int share_pct;
+} library_stats_artist_t;
+
+typedef struct {
+	int start_num; // day-of-month (1..31) for MONTH, month (1..12) for YEAR
+	int end_num;   // day-of-month (1..31) for MONTH, month (1..12) for YEAR
+	int64_t seconds;
+	int minutes;
+	bool partial;  // fewer than 7 days in month span, or tracking started mid-bucket
+} library_stats_bucket_t;
+
+typedef struct {
+	bool has_dated_data;
+	int tracking_start_day; // YYYYMMDD, 0 when none
+	int64_t undated_seconds;
+	int64_t undated_plays;
+	int months[LIBRARY_STATS_MAX_MONTHS]; // YYYYMM ascending
+	int month_count;
+	int years[LIBRARY_STATS_MAX_YEARS];   // YYYY ascending
+	int year_count;
+	int lifetime_total_tracks;
+	int64_t lifetime_total_plays;
+	library_stats_track_row_t lifetime_top[LIBRARY_STATS_TOP_TRACKS_MAX];
+	int lifetime_top_count;
+} library_stats_overview_t;
+
+typedef struct {
+	bool valid;
+	library_stats_period_kind_t kind;
+	int period_key;         // YYYYMM or YYYY
+	int period_start_day;   // YYYYMMDD
+	int period_end_day;     // YYYYMMDD
+	int tracking_start_day; // YYYYMMDD, 0 when none
+	bool partial_coverage;  // tracking_start_day > period_start_day && <= period_end_day
+
+	int64_t total_seconds;
+	int total_minutes;
+	int listening_days;
+	int64_t total_plays;
+
+	bool has_top_artist;
+	library_stats_artist_t top_artist;
+	bool has_runner_up;
+	library_stats_artist_t runner_up_artist;
+	char top_artist_candidates[4][512];
+	int top_artist_candidate_count;
+
+	library_stats_track_row_t top_tracks[LIBRARY_STATS_TOP_TRACKS_MAX];
+	int top_track_count;
+
+	library_stats_bucket_t buckets[LIBRARY_STATS_MAX_BUCKETS];
+	int bucket_count;
+	int max_bucket_minutes;
+	int busiest_day; // YYYYMMDD, 0 when none
+	int64_t busiest_day_seconds;
+	bool busiest_day_tied;
+} library_stats_period_t;
+
+// Persistent non-zero card/database UID (0 when closed or file replaced under handle).
+int64_t library_stats_db_uid(void);
+
+// Looks up an indexed track for listening stats scope & snapshot capture.
+// Returns true iff `path` is currently present in MEDIA_TABLE.
+bool library_stats_track_lookup(const char *path, char *title_out, size_t title_size, char *artist_out,
+								size_t artist_size, char *album_out, size_t album_size);
+
+// Commits a batch of dated daily rows + undated totals atomically with an
+// idempotent (session_id, seq) checkpoint and card db_uid check.
+library_stats_commit_result_t library_stats_commit_batch(int64_t expected_uid, int64_t session_id, int seq,
+														 const library_stats_daily_row_t *rows, int row_count,
+														 int undated_seconds, int undated_plays);
+
+// Clears dated recap records and undated counters while preserving PLAY_COUNTS,
+// FAVOURITES, PLAY_HISTORY, and all playlists.
+bool library_stats_clear_recap(void);
+
+// Queries available periods + lifetime Most Played summary.
+bool library_stats_query_overview(library_stats_overview_t *out);
+
+// Preaggregates one selected month (YYYYMM) or year (YYYY).
+bool library_stats_query_period(library_stats_period_kind_t kind, int period_key, library_stats_period_t *out);
+
+// ---------------------------------------------------------------------------
+// Smart Mixes / Dynamic Crates
+// ---------------------------------------------------------------------------
+
+typedef enum {
+	LIBRARY_SMART_MIX_RECENT = 0,     // Newest indexed tracks (mtime / rowid desc)
+	LIBRARY_SMART_MIX_REDISCOVER = 1, // Unplayed (0 plays) first, then lowest play_count, randomized tie-break
+	LIBRARY_SMART_MIX_HIRES = 2,      // DSD & Hi-Res (>48kHz or >=24-bit lossless), fallback to lossless CD
+	LIBRARY_SMART_MIX_INSTANT = 3,    // Balanced varied-artist shuffle weighted toward Favourites
+	LIBRARY_SMART_MIX_COUNT
+} library_smart_mix_t;
+
+#define LIBRARY_SMART_MIX_MAX 30
+
+// Builds up to `max_tracks` (clamped 1..LIBRARY_SMART_MIX_MAX) unique playable paths
+// from the open library index under `db_lock`, using `seed` for deterministic/varied ordering.
+// Caller frees with `library_smart_mix_free(paths, count)`.
+bool library_build_smart_mix(library_smart_mix_t kind, int max_tracks, uint32_t seed,
+							 char ***paths_out, int *count_out);
+void library_smart_mix_free(char **paths, int count);
+
+// Test helper: inserts or replaces a synthetic MEDIA_TABLE row without running
+// a filesystem walk.
+bool library_test_seed_track(const char *path, const char *name, const char *artist, const char *album_artist,
+							 const char *album);
+// The same, with the columns Smart Mixes read: `format` is the index's own
+// code (0 WAV, 1 MP3, 2 FLAC, 4 DSD, ...), `added` the arrival time (ctime).
+bool library_test_seed_track_ex(const char *path, const char *name, const char *artist, int format,
+								int sample_rate, int bits, int64_t added);
+
 #endif /* LIBRARY_H */

@@ -28,4 +28,7 @@ void playhistory_resumed(void);
 // next track starts does nothing.
 void playhistory_left(void);
 
+// Flushes any queued history entries synchronously before closing the library.
+void playhistory_flush(void);
+
 #endif // PLAYHISTORY_H

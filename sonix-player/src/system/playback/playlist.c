@@ -60,7 +60,8 @@ static size_t capacity = 0;
 // queue does so in steps -- the queue page's visible rows, the once-a-second
 // cache guards, the resync after a track change -- so a handful of slots turns
 // a walk into one query per new position rather than one per ask.
-#define PATH_CACHE_SLOTS 8
+#define PATH_CACHE_SLOTS 32
+#define PATH_CACHE_PREFETCH 16
 
 static struct {
 	size_t entry;
@@ -82,11 +83,41 @@ static void path_cache_clear(void) {
 	}
 }
 
-static bool resolve_cb(const char *name, const char *path, const char *artist, void *user) {
+static void path_cache_put(size_t entry, const char *path) {
+	if (!path || !path[0]) {
+		return;
+	}
+	int slot = -1;
+	int oldest = 0;
+	for (int i = 0; i < PATH_CACHE_SLOTS; i++) {
+		if (path_cache[i].valid && path_cache[i].entry == entry) {
+			slot = i;
+			break;
+		}
+		if (!path_cache[i].valid) {
+			oldest = i;
+		} else if (path_cache[oldest].valid && path_cache[i].age < path_cache[oldest].age) {
+			oldest = i;
+		}
+	}
+	if (slot < 0) {
+		slot = oldest;
+	}
+	path_cache[slot].valid = true;
+	path_cache[slot].entry = entry;
+	path_cache[slot].age = ++path_cache_clock;
+	snprintf(path_cache[slot].path, sizeof(path_cache[slot].path), "%s", path);
+}
+
+typedef struct {
+	size_t next_entry;
+} resolve_batch_t;
+
+static bool resolve_batch_cb(const char *name, const char *path, const char *artist, void *user) {
 	(void)name;
 	(void)artist;
-	char *out = user;
-	snprintf(out, 512, "%s", path ? path : "");
+	resolve_batch_t *b = user;
+	path_cache_put(b->next_entry++, path);
 	return true;
 }
 
@@ -102,28 +133,29 @@ static const char *entry_path(size_t entry) {
 		return paths ? paths[appended] : NULL;
 	}
 
-	int oldest = 0;
 	for (int i = 0; i < PATH_CACHE_SLOTS; i++) {
 		if (path_cache[i].valid && path_cache[i].entry == entry) {
 			path_cache[i].age = ++path_cache_clock;
 			return path_cache[i].path;
 		}
-		if (!path_cache[i].valid) {
-			oldest = i;
-		} else if (path_cache[oldest].valid && path_cache[i].age < path_cache[oldest].age) {
-			oldest = i;
-		}
 	}
 
-	char resolved[512] = {0};
-	if (library_index_window(source_ix, (int)entry, 1, resolve_cb, resolved) != 1 || !resolved[0]) {
+	size_t start = entry > 2 ? entry - 2 : 0;
+	size_t want = PATH_CACHE_PREFETCH;
+	if (start + want > ix_count) {
+		want = ix_count - start;
+	}
+	resolve_batch_t batch = {.next_entry = start};
+	if (want == 0 || library_index_window(source_ix, (int)start, (int)want, resolve_batch_cb, &batch) <= 0) {
 		return NULL;
 	}
-	path_cache[oldest].valid = true;
-	path_cache[oldest].entry = entry;
-	path_cache[oldest].age = ++path_cache_clock;
-	snprintf(path_cache[oldest].path, sizeof(path_cache[oldest].path), "%s", resolved);
-	return path_cache[oldest].path;
+	for (int i = 0; i < PATH_CACHE_SLOTS; i++) {
+		if (path_cache[i].valid && path_cache[i].entry == entry) {
+			path_cache[i].age = ++path_cache_clock;
+			return path_cache[i].path;
+		}
+	}
+	return NULL;
 }
 
 static size_t *order;	// permutation of [0, entry_count)

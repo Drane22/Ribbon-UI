@@ -42,6 +42,9 @@ static timer_state_t timers[SLEEPTIMER_COUNT];
 // to read.
 static sleeptimer_kind_t playing_kind = SLEEPTIMER_COUNT;
 
+static bool fade_on = true;
+static bool finish_track_on = false;
+
 static bool in_range(sleeptimer_kind_t kind) { return kind >= 0 && kind < SLEEPTIMER_COUNT; }
 
 static long long now_ms(void) {
@@ -65,6 +68,30 @@ void sleeptimer_init(void) {
 		timers[i].remaining_ms = 0;
 	}
 	playing_kind = SLEEPTIMER_COUNT;
+	fade_on = config_get_int("player", "sleep_fade", 1) != 0;
+	finish_track_on = config_get_int("player", "sleep_finish_track", 0) != 0;
+}
+
+bool sleeptimer_fade_enabled(void) { return fade_on; }
+
+void sleeptimer_set_fade_enabled(bool on) {
+	if (on == fade_on) {
+		return;
+	}
+	fade_on = on;
+	config_set_int("player", "sleep_fade", on ? 1 : 0);
+	config_save();
+}
+
+bool sleeptimer_finish_track(void) { return finish_track_on; }
+
+void sleeptimer_set_finish_track(bool on) {
+	if (on == finish_track_on) {
+		return;
+	}
+	finish_track_on = on;
+	config_set_int("player", "sleep_finish_track", on ? 1 : 0);
+	config_save();
 }
 
 bool sleeptimer_enabled(sleeptimer_kind_t kind) { return in_range(kind) && timers[kind].enabled; }
@@ -171,4 +198,8 @@ int sleeptimer_remaining(sleeptimer_kind_t kind) {
 		return 0;
 	}
 	return (int)((timers[kind].remaining_ms + 999) / 1000);
+}
+
+long sleeptimer_remaining_ms(sleeptimer_kind_t kind) {
+	return sleeptimer_running(kind) ? (long)timers[kind].remaining_ms : 0;
 }

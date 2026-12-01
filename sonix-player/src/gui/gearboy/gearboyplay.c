@@ -935,3 +935,12 @@ void gearboyplay_init(gui_config_t *cfg) {
 	// not "leave". The way out is the menu, opened by pressing the middle of
 	// the picture.
 }
+
+bool gearboyplay_pause_for_screen_off(void) {
+	if (!gearboyplay_screen || lv_screen_active() != gearboyplay_screen || !gearboy_running() || gearboy_paused() ||
+		!menu_layer || !lv_obj_is_hidden(menu_layer)) {
+		return false;
+	}
+	menu_open();
+	return true;
+}

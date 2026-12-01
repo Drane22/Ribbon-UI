@@ -10,6 +10,7 @@
 #include "src/gui/shell/icons.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/library/libraryscan.h"
+#include "src/gui/library/listeningstats_page.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/audio/eqpage.h"
@@ -22,6 +23,7 @@
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
+#include "src/system/audio/soundprofile.h"
 #include "src/system/audio/alsa-controls.h"
 #include "src/gui/shell/topbar.h"
 #include "src/system/playback/playlist.h"
@@ -948,6 +950,12 @@ static void build_mseb_page(gui_config_t *cfg) {
 // Remember track / remember volume: what survives a power cycle.
 static lv_obj_t *remember_track_switch;
 static lv_obj_t *remember_volume_switch;
+static lv_obj_t *sound_profiles_switch;
+
+static void sound_profiles_cb(lv_event_t *e) {
+	(void)e;
+	soundprofile_set_enabled(lv_obj_has_state(sound_profiles_switch, LV_STATE_CHECKED));
+}
 
 static void remember_track_cb(lv_event_t *e) {
 	(void)e;
@@ -1750,6 +1758,29 @@ static void sleep_wheel_cb(lv_event_t *e) {
 	sleeptimer_set_minutes(SLEEPTIMER_MUSIC, settingsrow_duration_minutes(&sleep_row));
 }
 
+// How the timers stop: a fade (all three) and finishing the track (music).
+static lv_obj_t *sleep_fade_switch;
+static lv_obj_t *sleep_finish_switch;
+
+static void sleep_fade_cb(lv_event_t *e) {
+	(void)e;
+	sleeptimer_set_fade_enabled(lv_obj_has_state(sleep_fade_switch, LV_STATE_CHECKED));
+}
+
+static void sleep_finish_cb(lv_event_t *e) {
+	(void)e;
+	sleeptimer_set_finish_track(lv_obj_has_state(sleep_finish_switch, LV_STATE_CHECKED));
+}
+
+static void sleep_note(lv_obj_t *container, const char *key) {
+	lv_obj_t *note = lv_label_create(container);
+	lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(note, lv_pct(100));
+	lv_obj_add_style(note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(note, &font_ui_22, 0);
+	lv_label_set_text(note, tr(key));
+}
+
 // The control centre switches the same timer from outside this page, so the
 // switch and the wheels are read again every time the page comes up.
 static void playback_loaded_cb(lv_event_t *e) {
@@ -1812,6 +1843,12 @@ static void build_playback_page(gui_config_t *cfg) {
 	settingsrow_duration_set_minutes(&sleep_row, sleeptimer_minutes(SLEEPTIMER_MUSIC));
 	sleep_refresh();
 	theme_register_refresh(sleep_refresh);
+	settingsrow_toggle(container, "sleeptimer_fade_out", &sleep_fade_switch, sleep_fade_cb);
+	lv_obj_set_state(sleep_fade_switch, LV_STATE_CHECKED, sleeptimer_fade_enabled());
+	sleep_note(container, "sleeptimer_fade_out_note");
+	settingsrow_toggle(container, "sleeptimer_end_of_track", &sleep_finish_switch, sleep_finish_cb);
+	lv_obj_set_state(sleep_finish_switch, LV_STATE_CHECKED, sleeptimer_finish_track());
+	sleep_note(container, "sleeptimer_end_of_track_note");
 	lv_obj_add_event_cb(playback_screen, playback_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	// And again whenever the control centre switches something while the page
 	// is the one under it.
@@ -1844,6 +1881,17 @@ static void build_playback_page(gui_config_t *cfg) {
 	if (config_get_int("player", "remember_volume", 0)) {
 		lv_obj_add_state(remember_volume_switch, LV_STATE_CHECKED);
 	}
+	// Beside the volume: the rest of what each output remembers.
+	settingsrow_toggle(container, "musicsettings_sound_profiles", &sound_profiles_switch, sound_profiles_cb);
+	if (soundprofile_enabled()) {
+		lv_obj_add_state(sound_profiles_switch, LV_STATE_CHECKED);
+	}
+	lv_obj_t *sp_note = lv_label_create(container);
+	lv_label_set_long_mode(sp_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(sp_note, lv_pct(100));
+	lv_obj_add_style(sp_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(sp_note, &font_ui_22, 0);
+	lv_label_set_text(sp_note, tr("musicsettings_sound_profiles_note"));
 
 	switcher_attach_back_gesture(playback_screen);
 }
@@ -1979,14 +2027,20 @@ static void bit_perfect_hold(bool on) {
 	refresh_active_chevrons();
 }
 
-static void bit_perfect_toggle_cb(lv_event_t *e) {
-	(void)e;
-	bool on = lv_obj_has_state(bit_perfect_switch, LV_STATE_CHECKED);
+void musicsettings_set_bit_perfect(bool on) {
 	config_set_int("audio", "bit_perfect", on ? 1 : 0);
 	config_save();
 	audio_set_bit_perfect(on);
 	bit_perfect_hold(on);
+	if (bit_perfect_switch) {
+		lv_obj_set_state(bit_perfect_switch, LV_STATE_CHECKED, on); // when set from the control centre
+	}
 	bit_perfect_paint();
+}
+
+static void bit_perfect_toggle_cb(lv_event_t *e) {
+	(void)e;
+	musicsettings_set_bit_perfect(lv_obj_has_state(bit_perfect_switch, LV_STATE_CHECKED));
 }
 
 static void musicsettings_loaded_cb(lv_event_t *e) {
@@ -2010,6 +2064,8 @@ void musicsettings_init(gui_config_t *cfg) {
 
 	build_nowplaying_page(cfg);
 	settingsrow_add(container, "musicsettings_now_playing", NULL, switch_screen_cb, nowplaying_screen);
+
+	settingsrow_add(container, "music_listening_stats", NULL, switch_screen_cb, listeningstats_screen);
 
 	lastfmsettings_init(cfg);
 	settingsrow_add(container, "lastfm", NULL, switch_screen_cb, lastfmsettings_screen());

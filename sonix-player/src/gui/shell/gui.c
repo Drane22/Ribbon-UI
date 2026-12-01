@@ -35,6 +35,7 @@
 #include "src/gui/settings/processespage.h"
 #include "src/gui/settings/language.h"
 #include "src/gui/library/libraryscan.h"
+#include "src/gui/library/listeningstats_page.h"
 #include "src/gui/wireless/dlna.h"
 #include "src/gui/wireless/sonixlink.h"
 #include "src/gui/gearboy/gearboypage.h"
@@ -571,7 +572,14 @@ static void volume_async_cb(void *user_data) {
 void gui_notify_volume(int percent) { gui_post(volume_async_cb, (void *)(intptr_t)percent); }
 
 static bool prepare_sleep_screen(void) {
-	bool paused = !power_screen_is_on() && arcade_shell_pause_for_screen_off();
+	bool paused = false;
+	if (!power_screen_is_on()) {
+		// Every game, not only the arcade's: a tap or a key on waking must not
+		// land in a run that kept going in the dark.
+		paused = arcade_shell_pause_for_screen_off();
+		paused = flappybird_pause_for_screen_off() || paused;
+		paused = gearboyplay_pause_for_screen_off() || paused;
+	}
 	return screensaver_prepare() || paused;
 }
 
@@ -719,6 +727,7 @@ void gui_init(gui_config_t *cfg) {
 	eqsettings_init(cfg);	// and the equalizer page hangs its own off this
 	peqsettings_init(cfg); // the parametric page hangs its preset screen off the gear
 	peqautoeq_init(cfg);  // the waveform entry on that page searches AutoEq profiles
+	listeningstats_page_init(cfg);
 	musicsettings_init(cfg);
 	search_init(cfg);
 	medialist_init(cfg);

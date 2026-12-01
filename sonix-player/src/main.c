@@ -21,11 +21,14 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/startup_anim.h"
+#include "src/system/device/bootprogress.h"
+#include "src/system/device/bootsplash.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/settings/powersettings.h"
 #include "src/gui/settings/settings.h"
 #include "src/system/device/adb.h"
 #include "src/system/audio/alsa-controls.h"
+#include "src/system/audio/soundprofile.h"
 #include "src/system/playback/sleeptimer.h"
 #include "src/system/audio/usbaudio.h"
 #include "src/system/audio/audio.h"
@@ -57,6 +60,8 @@
 #include "src/system/streaming/streamkeys.h"
 #include "src/system/lastfm/lastfm.h"
 #include "src/system/library/library.h"
+#include "src/system/library/listeningstats.h"
+#include "src/system/playback/device_state.h"
 #include "src/system/core/logging.h"
 #include "src/system/playback/playlist.h"
 #include "src/system/library/playlists.h"
@@ -102,8 +107,9 @@ static uint32_t autotest_wait_until;
 static lv_point_t autotest_pt;
 static lv_indev_state_t autotest_btn_state = LV_INDEV_STATE_RELEASED;
 static int autotest_release_ticks;
+static bool autotest_release_unread;
 static int autotest_key_up_code = -1;
-static int autotest_key_up_ticks;
+static uint32_t autotest_key_release_at;
 static int autotest_drag_steps_left;
 static float autotest_drag_x, autotest_drag_y, autotest_drag_dx, autotest_drag_dy;
 static bool autotest_drag_auto_release;
@@ -112,6 +118,7 @@ static void autotest_indev_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
 	(void)indev;
 	data->point = autotest_pt;
 	data->state = autotest_btn_state;
+	if (data->state == LV_INDEV_STATE_RELEASED) autotest_release_unread = false;
 }
 
 static long read_status_kb(const char *field) {
@@ -168,7 +175,7 @@ static void autotest_measure_perf(const char *label) {
 static void autotest_tick_cb(lv_timer_t *timer) {
 	(void)timer;
 	if (autotest_key_up_code >= 0) {
-		if (--autotest_key_up_ticks <= 0) {
+		if ((int32_t)(lv_tick_get() - autotest_key_release_at) >= 0) {
 			input_host_button(autotest_key_up_code, false);
 			autotest_key_up_code = -1;
 		}
@@ -177,6 +184,7 @@ static void autotest_tick_cb(lv_timer_t *timer) {
 	if (autotest_release_ticks > 0) {
 		if (--autotest_release_ticks == 0) {
 			autotest_btn_state = LV_INDEV_STATE_RELEASED;
+			autotest_release_unread = true;
 		}
 		return;
 	}
@@ -191,7 +199,7 @@ static void autotest_tick_cb(lv_timer_t *timer) {
 		}
 		return;
 	}
-	if (!autotest_fp || lv_tick_get() < autotest_wait_until) {
+	if (!autotest_fp || autotest_release_unread || lv_tick_get() < autotest_wait_until) {
 		return;
 	}
 
@@ -290,7 +298,9 @@ static void autotest_tick_cb(lv_timer_t *timer) {
 			if (code >= 0) {
 				input_host_button(code, true);
 				autotest_key_up_code = code;
-				autotest_key_up_ticks = 2;
+				int hold_ms = 40;
+				sscanf(line + 5, "%d", &hold_ms);
+				autotest_key_release_at = lv_tick_get() + LV_CLAMP(40, hold_ms, 10000);
 			}
 			return;
 		}
@@ -2229,6 +2239,12 @@ int main(int argc, char **argv) {
 	chargescreen_run_if_wanted();
 	chargescreen_mark(CHARGESCREEN_MARK_STARTED);
 
+	// The boot logo comes to life now and stays alive while everything below
+	// is built, instead of sitting frozen until the first LVGL frame
+	// (bootsplash.h). Straight after the config, which says the theme.
+	bootprogress_begin();
+	bootsplash_start();
+
 #ifndef HOST_BUILD
 	// Before the card is mounted and before either radio starts.
 	factoryreset_clear_stock_data(first_start);
@@ -2316,6 +2332,7 @@ int main(int argc, char **argv) {
 #endif
 	}
 
+	bootprogress_mark(BOOT_STEP_FONTS);
 	lv_tick_set_cb(custom_tick_get);
 
 #ifdef HOST_BUILD
@@ -2336,6 +2353,7 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 #endif
+	bootprogress_mark(BOOT_STEP_DISPLAY);
 
 	// Nothing in HiBy OS mounts the microSD on its own: mdev has no rule for
 	// mmcblk, and sys_server -- the daemon that does the mounting -- only acts
@@ -2380,6 +2398,7 @@ int main(int argc, char **argv) {
 	};
 
 	system_start_services(&system_cfg, post_gui_popup, NULL);
+	bootprogress_mark(BOOT_STEP_SERVICES);
 
 #ifndef HOST_BUILD
 	logging_attach_sd(storage_sd_root());
@@ -2489,6 +2508,7 @@ int main(int argc, char **argv) {
 		// And the radio's own: the starred stations and the last few played.
 		radio_store_open(db_root);
 	}
+	bootprogress_mark(BOOT_STEP_LIBRARY);
 
 	// TLS, so an https:// station can be opened at all. Warmed up here rather
 	// than on first use for two reasons: the first call parses a ~200 KB
@@ -2535,6 +2555,7 @@ int main(int argc, char **argv) {
 	sleeptimer_init();
 
 	gui_init(&gui_cfg);
+	bootprogress_mark(BOOT_STEP_INTERFACE);
 
 	// "Rotate screen", as it was left. After gui_init so there are screens to
 	// redraw, and before the first frame the user sees.
@@ -2583,6 +2604,9 @@ int main(int argc, char **argv) {
 		}
 		set_volume_percent(level);
 	}
+	// The DSP comes up as it was saved, which is the sound of whichever output
+	// it was last used on; swap it for this output's if the two differ.
+	soundprofile_sync_output(volume_profile_output());
 
 	// "Remember track", once the first frames are on screen (see the timer).
 	//
@@ -2721,7 +2745,11 @@ int main(int argc, char **argv) {
 	watchdog_start();
 
 	printf("Entering main event loop...\n");
-	startup_anim_start(&gui_cfg);
+	// The splash hands over at the moment it reached; the overlay carries on
+	// from there and dissolves into Home.
+	bootprogress_mark(BOOT_STEP_READY);
+	bootprogress_remember();
+	startup_anim_start(&gui_cfg, bootsplash_finish());
 	while (running) {
 		ui_heartbeat++;
 		uint32_t time_till_next = lv_timer_handler();
@@ -2738,6 +2766,8 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	device_state_remember_flush();
+	listeningstats_flush();
 	config_save();
 	printf("\n");
 

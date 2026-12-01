@@ -31,6 +31,9 @@ lv_obj_t *musicsettings_fade_screen(void);
 // The playback options page, which holds the music sleep timer: what the
 // control centre's sleep button for music opens on a long press.
 lv_obj_t *musicsettings_playback_screen(void);
+// Bit-perfect on or off with everything the switch on the settings page does:
+// the effects it holds off are noted and put back, and the page repainted.
+void musicsettings_set_bit_perfect(bool on);
 bool musicsettings_fade_enabled(void);
 void musicsettings_set_fade_enabled(bool enabled);
 

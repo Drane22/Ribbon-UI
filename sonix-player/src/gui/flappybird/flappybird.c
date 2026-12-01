@@ -1564,3 +1564,12 @@ void flappybird_init(gui_config_t *cfg) {
 	lv_timer_pause(tick_timer);
 	power_pause_in_standby(tick_timer);
 }
+
+bool flappybird_pause_for_screen_off(void) {
+	if (!active || state != ST_PLAY) {
+		return false;
+	}
+	state = ST_PAUSED;
+	dirty = true;
+	return true;
+}

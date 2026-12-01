@@ -38,6 +38,10 @@ typedef struct {
 	bool compact_scene;	  // 240 x 400, scaled behind native-resolution controls
 	bool music_reactive;  // Redraw when the music envelope changes.
 	bool use_framebuffer; // true -> allocates RGB565 surface on open, frees on exit
+	// With a saved run, open straight into it instead of the title card's
+	// Resume / New Game. For a daily puzzle (Word) whose board *is* the game:
+	// there is no "new game" to offer in place of today's.
+	bool resume_direct;
 
 	void (*on_enter)(arcade_shell_t *shell, void *ctx);
 	void (*on_exit)(arcade_shell_t *shell, void *ctx);
@@ -59,6 +63,7 @@ void arcade_shell_open(arcade_shell_t *shell);
 void arcade_shell_close(arcade_shell_t *shell);
 
 void arcade_shell_switch_mode(arcade_shell_t *s, const char *score_id, bool resume);
+void arcade_shell_set_score_id(arcade_shell_t *s, const char *score_id);
 void arcade_shell_set_score(arcade_shell_t *shell, int score);
 void arcade_shell_restore_score(arcade_shell_t *shell, int score);
 void arcade_shell_set_sub_hud(arcade_shell_t *shell, const char *text);

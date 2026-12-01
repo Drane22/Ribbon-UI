@@ -22,6 +22,8 @@
 #include "src/system/core/lang.h"
 #include "src/system/library/library.h"
 #include "src/system/library/playlists.h"
+#include "src/system/playback/device_state.h"
+#include "src/system/playback/playlist.h"
 #include "src/system/core/utils.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/qobuzsync.h"
@@ -1211,9 +1213,101 @@ static void new_playlist_cb(lv_event_t *e) {
 // page checks, on the way in, whether anything it drew has moved since.
 static unsigned rows_revision;
 
+// --- Smart Mixes ------------------------------------------------------------
+// Four queues dealt from the index on tap, pinned above the playlists. Each is
+// a fresh deal: the seed changes every time, so a mix is never the same twice.
+
+static const struct {
+	library_smart_mix_t kind;
+	const char *name_key, *sub_key;
+	const lv_image_dsc_t *glyph;
+} SMART_MIXES[] = {
+	{LIBRARY_SMART_MIX_RECENT, "smart_mix_recent", "smart_mix_recent_sub", &icon_sort_date_new},
+	{LIBRARY_SMART_MIX_REDISCOVER, "smart_mix_rediscover", "smart_mix_rediscover_sub", &icon_radio_recent},
+	{LIBRARY_SMART_MIX_HIRES, "smart_mix_hires", "smart_mix_hires_sub", &icon_audio_waveform},
+	{LIBRARY_SMART_MIX_INSTANT, "smart_mix_instant", "smart_mix_instant_sub", &icon_shuffle},
+};
+
+static void smart_mix_clicked_cb(lv_event_t *e) {
+	library_smart_mix_t kind = (library_smart_mix_t)(intptr_t)lv_event_get_user_data(e);
+	char **paths = NULL;
+	int count = 0;
+	uint32_t seed = lv_rand(1, 0xFFFFFF) ^ lv_tick_get();
+	if (!library_build_smart_mix(kind, LIBRARY_SMART_MIX_MAX, seed, &paths, &count)) {
+		toast_plain(tr("smart_mix_empty"));
+		return; // nothing dealt: the queue playing now is left alone
+	}
+	// The mix carries its own order -- newest first, least played first, or
+	// already shuffled -- so it plays as dealt.
+	playlist_set_mode(PLAYBACK_MODE_NORMAL);
+	device_state_play_list((const char *const *)paths, count, 0);
+	library_smart_mix_free(paths, count);
+	player_refresh_now_playing();
+	switch_screen(player_screen);
+}
+
+static void add_smart_mix_row(int i) {
+	lv_obj_t *row = lv_btn_create(list);
+	lv_obj_set_size(row, lv_pct(100), ROW_HEIGHT);
+	lv_obj_add_style(row, &theme_style_card, 0);
+	lv_obj_add_style(row, &theme_style_card_pressed, LV_STATE_PRESSED);
+	lv_obj_set_style_radius(row, ROW_RADIUS, 0);
+	lv_obj_set_style_border_width(row, 0, 0);
+	lv_obj_set_style_shadow_width(row, 0, 0);
+	lv_obj_set_style_pad_hor(row, 16, 0);
+	lv_obj_set_style_pad_ver(row, 10, 0);
+	lv_obj_set_style_pad_column(row, 14, 0);
+	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_event_bubble(row, true);
+	lv_obj_add_event_cb(row, smart_mix_clicked_cb, LV_EVENT_CLICKED, (void *)(intptr_t)SMART_MIXES[i].kind);
+
+	// A fixed box, so glyphs of different widths leave the titles in line.
+	lv_obj_t *icon = lv_image_create(row);
+	lv_image_set_src(icon, SMART_MIXES[i].glyph);
+	lv_obj_set_size(icon, 32, 32);
+	lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CENTER);
+	lv_obj_add_style(icon, &theme_style_icon, 0);
+	lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
+
+	lv_obj_t *texts = lv_obj_create(row);
+	lv_obj_set_flex_grow(texts, 1);
+	lv_obj_set_height(texts, lv_pct(100));
+	lv_obj_set_style_bg_opa(texts, 0, 0);
+	lv_obj_set_style_border_width(texts, 0, 0);
+	lv_obj_set_style_pad_all(texts, 0, 0);
+	lv_obj_set_scrollable(texts, false);
+	lv_obj_set_event_bubble(texts, true);
+	lv_obj_set_flex_flow(texts, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(texts, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+	lv_obj_t *name = lv_label_create(texts);
+	lv_label_set_text(name, tr(SMART_MIXES[i].name_key));
+	lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(name, lv_pct(100));
+	lv_obj_set_height(name, lv_font_get_line_height(&font_ui_24));
+	lv_obj_add_style(name, &theme_style_text, 0);
+	lv_obj_set_style_text_font(name, &font_ui_24, 0);
+
+	lv_obj_t *sub = lv_label_create(texts);
+	lv_label_set_text(sub, tr(SMART_MIXES[i].sub_key));
+	lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(sub, lv_pct(100));
+	lv_obj_add_style(sub, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(sub, &font_ui_16, 0);
+}
+
 static void rebuild_rows(void) {
 	rows_revision = library_revision(LIBRARY_LIST_PLAYLIST);
 	lv_obj_clean(list);
+
+	// Smart Mixes lead the page, but not the picker: a mix is something to
+	// play, not somewhere to put a track.
+	if (!picking) {
+		settingsrow_heading(list, tr("smart_mixes"));
+		for (int i = 0; i < (int)LV_ARRAYLEN(SMART_MIXES); i++) add_smart_mix_row(i);
+		settingsrow_heading(list, tr("playlists"));
+	}
 
 	// The "new playlist" row comes first in both modes: it is the only way the
 	// first playlist can be made.
@@ -1276,10 +1370,18 @@ static void rebuild_rows(void) {
 		playlists_for_each(collect_row_cb, &count);
 	}
 
-	if (count == 0) {
-		lv_obj_set_hidden(empty_label, false);
-	} else {
-		lv_obj_set_hidden(empty_label, true);
+	// On the main page the mixes fill the space the floating note would sit
+	// over, so the note goes in the list, under the "new playlist" row.
+	lv_obj_set_hidden(empty_label, count != 0 || !picking);
+	if (count == 0 && !picking) {
+		lv_obj_t *note = lv_label_create(list);
+		lv_label_set_text(note, tr("playlist_empty_note"));
+		lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+		lv_obj_set_width(note, lv_pct(100));
+		lv_obj_set_style_pad_top(note, 18, 0);
+		lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
+		lv_obj_add_style(note, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(note, &font_ui_16, 0);
 	}
 }
 

@@ -449,6 +449,17 @@ bool audio_output_is_bluetooth(void) { return output_is_bluetooth(); }
 static volatile bool fade_enabled;
 static volatile int fade_secs = 3;
 
+// The sleep timer's fade-out (sleeptimer.h), Q10 like the track fade and
+// multiplied into it: a gain on the way out, never the saved volume, so the
+// next play starts at the listener's level. Unity unless a timer is fading.
+static volatile int sleep_gain_q10 = 1024;
+
+void audio_set_sleep_gain_q10(int gain) {
+	sleep_gain_q10 = gain < 0 ? 0 : (gain > 1024 ? 1024 : gain);
+}
+
+int audio_get_sleep_gain_q10(void) { return sleep_gain_q10; }
+
 // Bit-perfect (audio_set_bit_perfect): the samples reach the output as the
 // decoder made them, with no effect and no fade. Read at every buffer, so a
 // change takes effect at once. Bluetooth is left out: the link has a rate and
@@ -2119,8 +2130,10 @@ static void bt_seek_probe_report(snd_pcm_t *pcm) {
 #define BT_POLL_FDS_MAX 8
 #define BT_SPURIOUS_SLEEP_US (5 * 1000)
 
+static int playback_wake_fd = -1;
+
 static int pcm_wait_bluetooth(snd_pcm_t *pcm, int timeout_ms) {
-	struct pollfd pfd[BT_POLL_FDS_MAX];
+	struct pollfd pfd[BT_POLL_FDS_MAX + 1];
 	int count = snd_pcm_poll_descriptors_count(pcm);
 	if (count <= 0 || count > BT_POLL_FDS_MAX) {
 		usleep(BT_SPURIOUS_SLEEP_US);
@@ -2131,11 +2144,24 @@ static int pcm_wait_bluetooth(snd_pcm_t *pcm, int timeout_ms) {
 		usleep(BT_SPURIOUS_SLEEP_US);
 		return 0;
 	}
-	int ready = poll(pfd, (nfds_t)count, timeout_ms);
+	int nfds = count;
+	if (playback_wake_fd >= 0) {
+		pfd[nfds].fd = playback_wake_fd;
+		pfd[nfds].events = POLLIN;
+		pfd[nfds].revents = 0;
+		nfds++;
+	}
+	int ready = poll(pfd, (nfds_t)nfds, timeout_ms);
 	if (ready < 0) {
 		return errno == EINTR ? 0 : -errno;
 	}
 	if (ready == 0) {
+		return 0;
+	}
+	if (playback_wake_fd >= 0 && (pfd[count].revents & POLLIN)) {
+		uint64_t drained;
+		if (read(playback_wake_fd, &drained, sizeof(drained)) < 0) {
+		}
 		return 0;
 	}
 	unsigned short revents = 0;
@@ -2346,8 +2372,6 @@ int audio_get_music_envelope(void) {
 // so that a pause, a seek or a stop is acted on at once. Without it the wait
 // ends only when a period frees, up to a period of music after the tap (some
 // 90 ms at 44.1 kHz), and the codec's fade-out comes that much late.
-static int playback_wake_fd = -1;
-
 static void playback_wake(void) {
 	uint64_t one = 1;
 	if (playback_wake_fd >= 0 && write(playback_wake_fd, &one, sizeof(one)) < 0) {
@@ -3077,8 +3101,12 @@ static void play_wav_file(const char *filepath) {
 		}
 
 		snd_pcm_uframes_t frames_to_write = (snd_pcm_uframes_t)frames_read;
-		if (fade_enabled && !pure_now()) {
-			int gain = fade_gain_q10((double)bytes_played / bytes_per_sec, (double)info.data_size / bytes_per_sec);
+		int sleep_gain = sleep_gain_q10;
+		if ((fade_enabled && !pure_now()) || sleep_gain < 1024) {
+			int gain = fade_enabled && !pure_now()
+						   ? fade_gain_q10((double)bytes_played / bytes_per_sec, (double)info.data_size / bytes_per_sec)
+						   : 1024;
+			gain = (gain * sleep_gain) >> 10; // the sleep fade applies even bit-perfect: it is a stop
 			int samples = (int)frames_to_write * info.channels;
 			if (info.out_bits == 32) {
 				fade_apply_s32((int32_t *)buffer, samples, gain);
@@ -3850,8 +3878,12 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		}
 
 		// The fade is a gain, so it is one more thing a DoP stream cannot have.
-		if (fade_enabled && !passthrough && !pure_now()) {
-			int gain = fade_gain_q10((double)bytes_played / bytes_per_sec, (double)total_frames / sample_rate);
+		int sleep_gain = sleep_gain_q10;
+		if (!passthrough && ((fade_enabled && !pure_now()) || sleep_gain < 1024)) {
+			int gain = fade_enabled && !pure_now()
+						   ? fade_gain_q10((double)bytes_played / bytes_per_sec, (double)total_frames / sample_rate)
+						   : 1024;
+			gain = (gain * sleep_gain) >> 10;
 			int samples = (int)frames_read * channels;
 			if (out_bits == 32) {
 				fade_apply_s32((int32_t *)buffer, samples, gain);
@@ -4194,6 +4226,7 @@ int audio_play(const char *filepath) {
 	track_completed = false; // fresh playback; any prior completion is consumed
 	pthread_cond_signal(&audio_cond);
 	pthread_mutex_unlock(&audio_mutex);
+	playback_wake();
 	return 0;
 }
 
@@ -4227,6 +4260,7 @@ int audio_play_at(const char *filepath, double start_secs) {
 	pthread_mutex_unlock(&audio_mutex);
 
 	pthread_cond_signal(&audio_cond);
+	playback_wake();
 	return 0;
 }
 
@@ -4252,6 +4286,7 @@ int audio_play_paused(const char *filepath, double start_secs) {
 	pthread_mutex_unlock(&audio_mutex);
 
 	pthread_cond_signal(&audio_cond);
+	playback_wake();
 	return 0;
 }
 

@@ -19,5 +19,9 @@ void gearboyplay_init(gui_config_t *cfg);
 
 // Starts a game and opens the screen. The title comes from the database.
 void gearboyplay_open(const char *rom_path, const char *title);
+// The panel is going dark: a game on screen pauses behind its menu, so waking
+// the player never drops the user back into a game already moving. True when
+// it paused one.
+bool gearboyplay_pause_for_screen_off(void);
 
 #endif /* GUI_GEARBOYPLAY_H */

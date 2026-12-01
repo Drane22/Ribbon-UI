@@ -1,0 +1,34 @@
+# Listening stats and the Ribbon recap
+
+**Proposed entry point** · Music → Listening stats. A compact summary opens first. “View recap” opens a sequence of full-screen stories for the selected month or year. The listener can revisit a finished period or see the current one so far. Keep the fixed Home shortcuts and the existing Most Played list.
+
+[Recap design study, with illustrative data](listening-recap-design.png)
+
+## What the player knows today
+
+The library stores a lifetime qualifying play count and last-played time per indexed file. A qualifying play requires a track at least 30 seconds long and at least half the duration or four minutes of actual listening, whichever comes first. This works without a Last.fm account. The queue separately retains the last 1,000 history entries, including skips, with timestamps of zero when the device clock is unset. Neither store contains historical listening duration for each day. Summing track lengths would overstate minutes on skips and seeks. A last-played date cannot place every past play in the same month.
+
+Use existing counts for an explicitly labeled **Lifetime most played** view. Dated minutes, artists and comparisons begin when the new collection starts. Offer a partial-period label such as “Since 12 June” when coverage starts mid-period. [Play counter](../../../sonix-player/src/system/library/playcount.c) · [Eligibility and polling](../../../sonix-player/src/gui/settings/lastfmsettings.c) · [SQLite storage](../../../sonix-player/src/system/library/library.c) · [History retention](../../../sonix-player/src/system/library/library.h)
+
+## Story design
+
+| Story | Content and composition | Calculation |
+| --- | --- | --- |
+| Your listening time | One large Inter numeral and “minutes listened” over the quiet upper half of a static Ribbon wallpaper. The period and tracked date range sit above it. | Sum eligible elapsed seconds in the period, then round to whole minutes for display. |
+| Your top artist | Artist name takes the visual lead. A broad folded band sits beneath it. Show minutes and the runner-up only when known. Use a locally cached album image or the Ribbon record sleeve as fallback. | Rank artists by listened seconds. Settle ties with qualifying plays and a stable artist key. Unknown artists contribute to total time, but do not win an artist ranking. |
+| On repeat | A compact ranked list of up to five tracks with title, artist and play count. A row opens the existing track actions when the file is available. | Rank by qualifying plays within the period, then seconds, then stable track key. Skip zero-play rows. Preserve readable snapshot metadata after a file moves or disappears. |
+| Your rhythm | One compact listening-time chart and the busiest day. A year uses twelve monthly totals. A month uses day totals grouped into seven-day spans for the small screen. | Bucket by the local calendar date recorded at playback. Label partial spans explicitly. If two dates tie, use the earliest and identify it as a joint high. |
+
+Use the device's own typography, periwinkle, ice blue and matte indigo. Give light appearance its porcelain field and dark ink. Keep the status bar, visible Back and Next controls and a segmented progress indicator. Manual navigation keeps a long artist name or translated title on screen as long as the listener needs. Limit horizontal swipes to the recap surface and leave the system back gesture its existing edge. Keep navigation away from the home mini-player and the Now Playing sheet. Reuse the existing font fallback and largest supported text setting. Make the ranking page vertically scrollable at large text. A recap with only one eligible story should open directly without empty slides.
+
+## Implementation sequence
+
+1. **Ship the truthful lifetime summary first.** Reuse the Most Played query. When there is no history, show “Listening stats will appear as you play music.” Keep the date selector and recap action hidden until dated data exists.
+2. **Collect indexed local music on device.** Start with the same library scope as the current qualifying counter. Use a monotonic elapsed clock across playing intervals. A paused, buffering or restored-but-unplayed item earns zero time. A seek adds no duration. Repeated plays can qualify separately. The existing GUI sampler rejects gaps of five seconds or more. Test a blank display with audio still playing, and move interval accounting to playback-state transitions if screen-off polling cannot capture that case. Keep work on the audio callback to state notification only. Exclude radio, podcasts, audiobooks, external receivers and streaming-cache paths in v1. Name the scope “Library listening” in the UI.
+3. **Store dated aggregates alongside the library.** Add a stats table keyed by library track identity and local day, with integer elapsed seconds and qualifying plays. Keep a metadata snapshot for rankings and historical display. An additive migration leaves favourites, playlists, counts and history intact. Batch writes on stop, track change and bounded checkpoints. Serialize the update and checkpoint in one SQLite transaction with an idempotent session ID and sequence, so a retry cannot double count. Carry fractional seconds across flushes. Record the tracking start date. Split a session crossing midnight at the boundary and store the listening-day attribution then. Keep undated seconds separate until future events have a valid clock. Never assign them an invented month.
+4. **Deliver period queries, then recap navigation.** Preaggregate off the LVGL thread. Materialize only the selected period, top five rows and at most 31 day buckets. One reusable story screen keeps memory bounded. Ignore late query results after the selection changes or the screen closes. Verify the card/database identity before committing buffered events when media is removed or replaced.
+5. **Give the listener control.** Keep collection local. Provide pause collection and clear recap data. Clearing recap records must preserve library Most Played counts, playlists, favourites and playback history. Introduce streaming sources only after their identity and duration accounting can be verified.
+
+## Acceptance
+
+Use a deterministic clock and a temporary database to test pause/resume, long seeks, repeated tracks, eligibility thresholds, screen-off listening, stop during a checkpoint, retries, missing media, removed cards, unknown clock, daylight-saving and year boundaries. Check summed interval seconds against period totals. Verify partial periods, missing artists and stable ties. Measure write frequency, database growth over a simulated year, query latency and peak memory during playback. Validate the story read order, dark/light contrast, large text, back navigation and continuous playback on R1 and R3 Pro II. The design study uses fictional values only in the documentation.

@@ -177,6 +177,26 @@ static void hot_store(uint64_t key, const uint8_t *bars) {
 // Only the worker thread touches the two above, from one place each, so they
 // need no lock of their own.
 
+static struct {
+	bool loaded;
+	char path[512];
+	uint32_t count;
+	uint64_t keys[WAVE_MAX_RECORDS];
+} disk_index;
+
+static void disk_index_load(FILE *f, const wave_header_t *header) {
+	snprintf(disk_index.path, sizeof(disk_index.path), "%s", cache_path);
+	disk_index.count = 0;
+	disk_index.loaded = true;
+	wave_record_t record;
+	for (uint32_t i = 0; i < header->count && i < WAVE_MAX_RECORDS; i++) {
+		if (fread(&record, sizeof(record), 1, f) != 1) {
+			break;
+		}
+		disk_index.keys[disk_index.count++] = record.key;
+	}
+}
+
 static bool cache_lookup(uint64_t key, uint8_t *out) {
 	if (!cache_path[0]) {
 		return false;
@@ -193,17 +213,29 @@ static bool cache_lookup(uint64_t key, uint8_t *out) {
 	bool found = false;
 	if (fread(&header, sizeof(header), 1, f) == 1 && header.magic == WAVE_MAGIC && header.version == WAVE_VERSION &&
 		header.bars == WAVEFORM_BARS && header.count <= WAVE_MAX_RECORDS) {
-		wave_record_t record;
-		for (uint32_t i = 0; i < header.count; i++) {
-			if (fread(&record, sizeof(record), 1, f) != 1) {
-				break;
-			}
-			if (record.key == key) {
-				memcpy(out, record.bars, WAVEFORM_BARS);
-				found = true;
+		// The index is trusted only while it describes this very file: same
+		// path and the same record count as its header says now. A different
+		// card mounted at the same path, or a file restarted or written by
+		// anyone else, reloads it -- otherwise a miss in a stale index would
+		// hide shapes that are on disk and grow the file with duplicates.
+		if (!disk_index.loaded || strcmp(disk_index.path, cache_path) != 0 || disk_index.count != header.count) {
+			disk_index_load(f, &header);
+		}
+		for (uint32_t i = 0; i < disk_index.count; i++) {
+			if (disk_index.keys[i] == key) {
+				wave_record_t record;
+				if (fseek(f, (long)sizeof(wave_header_t) + (long)i * (long)sizeof(record), SEEK_SET) == 0 &&
+					fread(&record, sizeof(record), 1, f) == 1 && record.key == key) {
+					memcpy(out, record.bars, WAVEFORM_BARS);
+					found = true;
+				} else {
+					disk_index.loaded = false; // disagrees with the file: rebuild next time
+				}
 				break;
 			}
 		}
+	} else {
+		disk_index.loaded = false;
 	}
 
 	fclose(f);
@@ -258,6 +290,14 @@ static void cache_store(uint64_t key, const uint8_t *bars) {
 		header.count++;
 		if (fseek(f, 0, SEEK_SET) == 0) {
 			fwrite(&header, sizeof(header), 1, f);
+		}
+		if (slot == 0 || !disk_index.loaded || strcmp(disk_index.path, cache_path) != 0) {
+			snprintf(disk_index.path, sizeof(disk_index.path), "%s", cache_path);
+			disk_index.loaded = (slot == 0);
+			if (slot == 0) disk_index.count = 0;
+		}
+		if (disk_index.loaded && (uint32_t)slot == disk_index.count && disk_index.count < WAVE_MAX_RECORDS) {
+			disk_index.keys[disk_index.count++] = key;
 		}
 	}
 	fclose(f);

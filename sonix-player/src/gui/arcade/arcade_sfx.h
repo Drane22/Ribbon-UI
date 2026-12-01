@@ -19,6 +19,9 @@ typedef enum {
 // Smart Yield leaves the track untouched until arcade_sfx_toggle() claims audio.
 void arcade_sfx_enter_game(void);
 void arcade_sfx_exit_game(void);
+// Lets the output go now rather than at the end of the warm window: the game
+// has paused (or the screen went dark), so no effect is coming soon.
+void arcade_sfx_quiet(void);
 
 // Cycles/toggles sound:
 // - If Sound is ON and currently yielding to active music, pauses music and claims SFX audio.

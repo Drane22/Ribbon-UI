@@ -825,7 +825,7 @@ void game_word_open(gui_config_t *cfg) {
 	static const arcade_game_ops_t ops = {
 		.id = "word", .title_tag = "game_word", .subtitle_tag = "game_word_desc", .hint_tag = "game_word_hint",
 		.icon = &icon_atelier_word, .title_in_hud = true, .target_fps = 30,
-		.on_enter = enter, .on_start = start, .on_exit = word_exit, .has_saved_run = word_has_saved, .on_resume_saved = word_resume_saved,
+		.on_enter = enter, .on_start = start, .on_exit = word_exit, .has_saved_run = word_has_saved, .on_resume_saved = word_resume_saved, .resume_direct = true,
 		.on_step = step, .is_idle = word_idle, .on_theme_changed = refresh_theme,
 	};
 	if (!shell) shell = arcade_shell_create(cfg, &ops, NULL);
