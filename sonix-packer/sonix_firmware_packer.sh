@@ -46,6 +46,8 @@
 #   ./sonix_firmware_packer.sh --strip-debug-tools   the same, without the stock
 #                                                    debugging tools (see
 #                                                    STOCK_DEBUG_TOOLS below)
+#   ./sonix_firmware_packer.sh --r1-base r1.upt      a release image built on the
+#   ./sonix_firmware_packer.sh --r3proii-base r3proii.upt   published Sonix v1.3.1 one
 
 set -euo pipefail
 
@@ -54,6 +56,7 @@ STRIP_DEBUG_TOOLS=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--strip-debug-tools) STRIP_DEBUG_TOOLS=1 ;;
+	--r1-base|--r3proii-base) break ;; # a release build: handled further down
 	-h|--help) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
 	*) echo "unknown option: $1 (see --help)" >&2; exit 1 ;;
 	esac
@@ -437,6 +440,10 @@ build_from_release() (
     resources="$root/usr/resource/sonix"
     assets="$ASSETS_DIR/$model_dir/usr/resource/sonix"
     install -m 755 "$PLAYER_BIN" "$root/usr/bin/sonix_player"
+    # The launch script (with the developer SD boot) and the launcher it
+    # execs, from this tree rather than the base image.
+    install -m 755 "$ASSETS_DIR/$model_dir/usr/bin/sonix_player.sh" "$root/usr/bin/sonix_player.sh"
+    [ -f "$LAUNCH_BIN" ] && install -m 755 "$LAUNCH_BIN" "$root/usr/bin/sonix_launch"
     install -m 755 "$SCRIPT_DIR/verify-upt.sh" "$root/usr/bin/sonix_verify_upt.sh"
     install -m 644 "$assets/fonts/"inter-*.ttf "$assets/fonts/INTER-LICENSE.txt" "$resources/fonts/"
     # The base image's other faces are not free to pass on (FOT-Rodin,
@@ -457,6 +464,21 @@ build_from_release() (
     install -m 644 "$ASSETS_DIR/$model_dir/etc/boot-logo/"*.jpeg "$root/etc/boot-logo/"
     install -m 644 "$root/etc/boot-logo/dark-theme-blue.jpeg" "$root/etc/logo.jpeg"
     rm -f "$root/usr/share/web/img/favicon-web.png" "$root/usr/share/web/img/logo-web.png"
+    # The stock parts nothing uses once the stock player is gone (STOCK_UNUSED,
+    # above), and the stock debugging tools (STOCK_DEBUG_TOOLS): a release is
+    # for players, and without both the open fonts do not fit the partition.
+    # Nothing the assets bring is touched.
+    local pattern path
+    local -a strip=("${STOCK_UNUSED[@]}")
+    strip+=("${STOCK_DEBUG_TOOLS[@]}")
+    for pattern in "${strip[@]}"; do
+        for path in "$root"/$pattern; do
+            [ -e "$path" ] || [ -L "$path" ] || continue
+            [ -e "$ASSETS_DIR/$model_dir/${path#"$root"/}" ] && continue
+            rm -rf "$path"
+        done
+    done
+
     stamp=$(get_stamp "$PLAYER_BIN")
     sed_file 's/("build_version"[[:space:]]*:[[:space:]]*")[0-9]+/\1'"$stamp"'/' "$root/$SYSTEM_INFO"
     grep -Fq "\"$stamp\"" "$root/$SYSTEM_INFO" || die "Could not update the build stamp."

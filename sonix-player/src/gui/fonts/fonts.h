@@ -22,8 +22,9 @@
 //   japanese.otf  Noto Sans JP, for kana, kanji and CJK punctuation when the
 //                 interface is in Japanese
 //
-// The last five each have a -bold file for the bold sizes, optional like
-// bold.otf. fonts_init() opens them once and builds one fallback chain per
+// The script faces may each have a -bold file for the bold sizes, optional
+// like bold.otf. Japanese ships without one, to fit the rootfs partition:
+// its headings use the regular weight. fonts_init() opens them once and builds one fallback chain per
 // size: default answers first, Korean, Thai, etc. fill in what it lacks.
 // In Japanese, Noto Sans JP answers the CJK letters ahead of default (see
 // fonts.c). Every face here is under the SIL Open Font License.
