@@ -619,9 +619,11 @@ static void style_controls_panel(void) {
 	lv_color_t ink = theme_get_accent() ? pal->accent_ink : lv_color_white();
 	lv_obj_t *cards[] = {controls_card, np_card};
 	for (size_t i = 0; i < LV_ARRAYLEN(cards); i++) {
-		lv_obj_set_style_bg_color(cards[i], lv_color_mix(satin, pal->surface, pal->dark ? 27 : 18), 0);
-		lv_obj_set_style_bg_grad_color(cards[i], pal->screen_bg, 0);
-		lv_obj_set_style_bg_grad_dir(cards[i], LV_GRAD_DIR_VER, 0);
+		// Flat, a touch of the accent in the surface. A gradient this tall
+		// steps into visible bands on the 16-bit panel.
+		lv_color_t tint = lv_color_mix(satin, pal->surface, pal->dark ? 27 : 18);
+		lv_obj_set_style_bg_color(cards[i], lv_color_mix(tint, pal->screen_bg, 150), 0);
+		lv_obj_set_style_bg_grad_dir(cards[i], LV_GRAD_DIR_NONE, 0);
 	}
 	for (int i = 0; i < QP_BTN_COUNT; i++) {
 		lv_obj_t *btn = button_widget(i);

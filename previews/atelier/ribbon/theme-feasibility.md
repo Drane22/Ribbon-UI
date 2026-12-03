@@ -4,7 +4,7 @@
 
 **Feasibility at the baseline.** Original Atelier and Ribbon can share the current screen hierarchy. LVGL can change both styles and image sources while the player runs. The open release question is whether both designs fit in the firmware and switch smoothly during playback. The local R1 image leaves **880 KiB** of compressed filesystem space. Keep the selector conditional on a measured pack and playback test.
 
-This review covers the local `Drane22/sonix-player` checkout at `a225ad8`. The brief names `Drane22/sonix-atelier`. Equivalence with that remote has not been verified.
+This review covers the local `Drane22/sonix-player` checkout at `a225ad8`. The brief names `Drane22/Ribbon-UI`. Equivalence with that remote has not been verified.
 
 ## Icon samples
 

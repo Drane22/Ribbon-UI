@@ -1,15 +1,11 @@
 [qobuz]
-app_id = 
-app_secret = 
+app_id =
+app_secret =
 
 [tidal]
-client_id = 
-client_secret = 
+client_id =
+client_secret =
 
 [podcast]
-api_key = 
-api_secret = 
-
-[lastfm]
-api_key = 
-api_secret = 
+api_key =
+api_secret =

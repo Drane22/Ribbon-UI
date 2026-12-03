@@ -58,10 +58,11 @@
 #include "src/system/streaming/podcaststate.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/streaming/streamkeys.h"
-#include "src/system/lastfm/lastfm.h"
+#include "src/system/listenbrainz/listenbrainz.h"
 #include "src/system/library/library.h"
 #include "src/system/library/listeningstats.h"
 #include "src/system/playback/device_state.h"
+#include "src/system/library/playcount.h"
 #include "src/system/core/logging.h"
 #include "src/system/playback/playlist.h"
 #include "src/system/library/playlists.h"
@@ -1567,10 +1568,10 @@ static void host_card_root(char *out, size_t size) {
 	if (access(out, F_OK) == 0) {
 		return;
 	}
-	char italian[1024];
-	snprintf(italian, sizeof(italian), "%s/Documenti", home);
-	if (access(italian, F_OK) == 0) {
-		snprintf(out, size, "%s", italian);
+	char documents_italian[1024];
+	snprintf(documents_italian, sizeof(documents_italian), "%s/Documenti", home);
+	if (access(documents_italian, F_OK) == 0) {
+		snprintf(out, size, "%s", documents_italian);
 	}
 }
 
@@ -2304,7 +2305,7 @@ int main(int argc, char **argv) {
 	streamkeys_init();
 	qobuz_init();
 	tidal_init();
-	lastfm_init();
+	listenbrainz_init();
 
 	lv_init();
 
@@ -2556,6 +2557,10 @@ int main(int argc, char **argv) {
 
 	gui_init(&gui_cfg);
 	bootprogress_mark(BOOT_STEP_INTERFACE);
+
+	// Following what is played, for the play counts and the scrobblers. Its
+	// own timer, so it runs whichever settings pages are built.
+	playcount_init();
 
 	// "Rotate screen", as it was left. After gui_init so there are screens to
 	// redraw, and before the first frame the user sees.

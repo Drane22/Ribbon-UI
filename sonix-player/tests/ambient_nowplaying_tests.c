@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "src/gui/nowplaying/ambient_field.h"
 #include "src/gui/nowplaying/ambient_palette.h"
 #include "src/gui/shell/theme.h"
 #include "src/system/library/lyrics.h"
@@ -347,7 +348,56 @@ static void test_queue_and_carousel_order(void) {
 	playlist_clear();
 }
 
+// The backdrop must read as a ramp, not as stripes: averaged over each 8x8
+// dither tile, a slow dark gradient has to move every few tile rows, where
+// plain 5:6:5 rounding sits flat for 256 pixel rows at a time.
+static void test_ambient_field_dither(void) {
+	enum { W = 64, H = 800 };
+	static uint16_t px[W * H];
+	ambient_field_spec_t spec = {.left = 0x131922, .right = 0x131922, .glow = 0x131922, .floor = 0x0C0E1C,
+								 .fade_from = 0, .fade_to = 1000};
+	ambient_field_render(px, W, H, W, &spec);
+
+	long prev = -1;
+	int flat = 0, worst_flat = 0;
+	for (int ty = 0; ty < H / 8; ty++) {
+		long sum = 0;
+		for (int y = ty * 8; y < ty * 8 + 8; y++)
+			for (int x = 0; x < 8; x++) {
+				uint16_t p = px[y * W + x];
+				sum += ((p >> 11) & 31) * 2 + ((p >> 5) & 63) + (p & 31) * 2;
+			}
+		assert(prev < 0 || sum <= prev); // never brightens on the way down
+		flat = sum == prev ? flat + 1 : 0;
+		if (flat > worst_flat) worst_flat = flat;
+		prev = sum;
+	}
+	assert(worst_flat <= 4); // undithered: 32 tile rows (256 px) on this ramp
+
+	// A flat grey stays grey: no channel drifts on average.
+	spec = (ambient_field_spec_t){.left = 0x808080, .right = 0x808080, .glow = 0x808080, .floor = 0x808080,
+								  .fade_from = 0, .fade_to = 1000};
+	ambient_field_render(px, W, H, W, &spec);
+	long r = 0, g = 0, b = 0;
+	for (int i = 0; i < W * 8; i++) {
+		r += ((px[i] >> 11) & 31) * 255;
+		g += ((px[i] >> 5) & 63) * 255;
+		b += (px[i] & 31) * 255;
+	}
+	long n = W * 8;
+	assert(labs(r / 31 / n - 128) <= 1 && labs(g / 63 / n - 128) <= 1 && labs(b / 31 / n - 128) <= 1);
+
+	// The glow brightens its centre and leaves the far corner alone.
+	spec = (ambient_field_spec_t){.left = 0x202030, .right = 0x202030, .glow = 0x8080C0, .glow_strength = 200,
+								  .glow_cx = 32, .glow_cy = 200, .glow_r = 120, .floor = 0x202030,
+								  .fade_from = 900, .fade_to = 1000};
+	ambient_field_render(px, W, H, W, &spec);
+	assert((px[200 * W + 32] & 31) > (px[700 * W + 0] & 31) + 4);
+	puts("  ambient field: dithered ramp, neutral grey and glow ok");
+}
+
 int main(void) {
+	test_ambient_field_dither();
 	test_ambient_palettes();
 	test_lyrics_engine();
 	test_queue_and_carousel_order();

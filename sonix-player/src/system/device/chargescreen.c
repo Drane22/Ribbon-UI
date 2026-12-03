@@ -589,7 +589,7 @@ static void dark(void) {
 }
 
 static void font_open(void) {
-	// The interface's bold face, MiSans Bold, under either name fonts.c takes.
+	// The interface's bold CJK face, Noto Sans SC Bold, under either name fonts.c takes.
 	static const char *const FILES[] = {
 		SONIX_RESOURCE_DIR "/fonts/bold.ttf",
 		SONIX_RESOURCE_DIR "/fonts/bold.otf",

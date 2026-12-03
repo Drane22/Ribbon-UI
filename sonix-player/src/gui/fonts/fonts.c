@@ -46,7 +46,7 @@ static const char *const FONT_INTER_BOLD_FILES[] = FACE_FILES("inter-bold");
 static const char *const FONT_DEFAULT_FILES[] = FACE_FILES("default");
 static const char *const FONT_BOLD_FILES[] = FACE_FILES("bold");
 
-// The scripts MiSans has no letters for, one face each, chained behind the
+// The scripts the CJK face has no letters for, one face each, chained behind the
 // main face so they only answer for what it lacks. The bold file is optional:
 // the regular one stands in at the bold sizes when it is not there.
 typedef struct {
@@ -61,14 +61,15 @@ typedef struct {
 	bool used;
 } script_face_t;
 
-// MiSans Arabic sits lower than MiSans. Its tails, and the dots under them,
-// reach 0.39 em below the baseline, where a line here has room for 0.28 (the
-// main face's descent), and a label cuts off whatever passes its bottom edge:
-// the two dots of a final ya were not drawn at all. Raised by this much, the
-// deepest of the common letters ends where the line does.
-#define ARABIC_RAISE 105
+// The Arabic face sits lower than the main face. Noto Sans Arabic's tails, and
+// the dots under them, reach 0.42 em below the baseline, where a line here
+// has room for 0.28 (the main face's descent), and a label cuts off whatever
+// passes its bottom edge: the two dots of a final ya would not be drawn at
+// all. Raised by this much, the deepest of the common letters ends where the
+// line does.
+#define ARABIC_RAISE 139
 
-// Rodin, for Japanese. Chained right behind the main face and silent unless
+// Noto Sans JP, for Japanese. Chained right behind the main face and silent unless
 // the interface is in Japanese; see japanese_ui below.
 static script_face_t japanese = {"Japanese", FACE_FILES("japanese"), FACE_FILES("japanese-bold"), 0, NULL, NULL,
 								 false};
@@ -77,6 +78,7 @@ static script_face_t scripts[] = {
 	{"Korean", FACE_FILES("korean"), FACE_FILES("korean-bold"), 0, NULL, NULL, false},
 	{"Thai", FACE_FILES("thai"), FACE_FILES("thai-bold"), 0, NULL, NULL, false},
 	{"Arabic", FACE_FILES("arabic"), FACE_FILES("arabic-bold"), ARABIC_RAISE, NULL, NULL, false},
+	{"Hebrew", FACE_FILES("hebrew"), FACE_FILES("hebrew-bold"), 0, NULL, NULL, false},
 };
 
 #define SCRIPT_COUNT (sizeof(scripts) / sizeof(scripts[0]))
@@ -198,10 +200,10 @@ static bool raised_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, ui
 }
 
 // With the interface in Japanese, kana, kanji and the CJK punctuation and
-// full-width forms are drawn from Rodin rather than MiSans, whose kanji are
-// the Chinese shapes. The main face then passes on those letters, Rodin
+// full-width forms are drawn from Noto Sans JP rather than the CJK face, whose kanji are
+// the Chinese shapes. The main face then passes on those letters, Noto Sans JP
 // answers them, and a copy of the main face at the end of the chain covers the
-// kanji Rodin does not have. In any other language Rodin passes on everything
+// kanji Noto Sans JP does not have. In any other language Noto Sans JP passes on everything
 // and the chain behaves as if it were not there.
 static bool japanese_ui;
 
@@ -274,7 +276,7 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 		japanese.used = true;
 	}
 
-	// When Inter leads the chain, chain MiSans behind Rodin (and ahead of the
+	// When Inter leads the chain, chain the CJK face behind Noto Sans JP (and ahead of the
 	// script-specific faces) so Simplified Chinese, symbols, and missing kanji
 	// resolve identically to stock firmware.
 	if (fallback_regular_file) {
@@ -310,7 +312,7 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 		}
 	}
 
-	// The main face again when MiSans is the head, answering the kanji Rodin lacks.
+	// The main face again when the CJK face is the head, answering the kanji Noto Sans JP lacks.
 	if (rodin && !fallback_regular_file) {
 		lv_font_t *again = NULL;
 		if (ui->bold && bold_file) {

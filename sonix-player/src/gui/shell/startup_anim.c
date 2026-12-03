@@ -11,16 +11,17 @@
 
 // The last stretch of the start-up mark (bootmark.h), in LVGL.
 //
-// On the device the boot splash has been writing "HiBy" into the framebuffer
-// in step with the real start-up, and hands over how much it wrote; on the
-// host, where start-up takes a blink, this starts from the ghost -- the boot
-// logo. Either way the ribbon finishes the word at an even pen speed, the
-// finished word holds for a beat, and the overlay dissolves into Home, which
-// is already built underneath it.
+// On the device the boot splash has been lighting the dots into the
+// framebuffer in step with the real start-up, and hands over how far it got;
+// on the host, where start-up takes a moment, this starts from the ghost --
+// the boot logo. Either way the rest of the dots light at an even pace, the
+// finished mark blinks twice, holds for a beat, and the overlay dissolves
+// into Home, which is already built underneath it.
 
 #define FRAME_MS 33
 #define WRITE_S 1.6f // the whole word, at the pen's pace
-#define HOLD_S 0.35f // the finished word, still
+#define BLINK_S 0.48f // two blinks: off, on, off, on
+#define HOLD_S 0.35f  // the finished mark, still, after the blinks
 #define FADE_S 0.45f
 
 static lv_obj_t *image; // the whole screen: background and mark, one picture
@@ -32,6 +33,8 @@ static int mark_x, mark_y, mark_w, mark_h;
 static uint32_t start_tick;
 static float p_start, write_s;
 static bool complete;
+static bool motion_ok; // no blinking with reduced motion
+static float last_level;
 static bool played_this_boot;
 
 bool startup_anim_enabled(void) { return config_get_int("ui", "startup_animation", 1) != 0; }
@@ -70,6 +73,24 @@ static void draw(float progress) {
 	lv_obj_invalidate_area(image, &a);
 }
 
+static void draw_blink(float level) {
+	bootmark_render_blink(mark, level, pixels + (size_t)mark_y * dsc.header.w + mark_x, (int)dsc.header.w);
+	lv_area_t a;
+	lv_obj_get_coords(image, &a);
+	a.x1 += mark_x;
+	a.y1 += mark_y;
+	a.x2 = a.x1 + mark_w - 1;
+	a.y2 = a.y1 + mark_h - 1;
+	lv_obj_invalidate_area(image, &a);
+}
+
+// The blink at `s` seconds into it: a quick dip and back, twice.
+static float blink_level(float s) {
+	const float q = BLINK_S / 4.0f;
+	int phase = (int)(s / q);
+	return (phase == 0 || phase == 2) ? 0.12f : 1.0f;
+}
+
 static void tick_cb(lv_timer_t *t) {
 	(void)t;
 	float here = (float)lv_tick_elaps(start_tick) / 1000.0f;
@@ -80,9 +101,17 @@ static void tick_cb(lv_timer_t *t) {
 		draw(p_start + (1.0f - p_start) * e);
 		return;
 	}
-	float fade_at = write_s + HOLD_S;
+	if (here < write_s + BLINK_S && motion_ok) {
+		float level = blink_level(here - write_s);
+		if (level != last_level) {
+			draw_blink(level);
+			last_level = level;
+		}
+		return;
+	}
+	float fade_at = write_s + (motion_ok ? BLINK_S : 0.0f) + HOLD_S;
 	if (!complete) {
-		// Once, not every frame: the finished word does not change.
+		// Once, not every frame: the finished mark does not change.
 		draw(1.0f);
 		complete = true;
 	}
@@ -120,6 +149,8 @@ void startup_anim_start(const gui_config_t *cfg, float splash_reached) {
 	for (size_t i = 0; i < (size_t)sw * sh; i++) pixels[i] = bg;
 
 	complete = false;
+	motion_ok = !theme_reduced_motion();
+	last_level = -1.0f;
 	p_start = splash_reached > 0.0f ? (splash_reached < 1.0f ? splash_reached : 1.0f) : 0.0f;
 	write_s = WRITE_S * (1.0f - p_start);
 	if (write_s < 0.25f) write_s = 0.25f; // even the last letter is written, not snapped in
