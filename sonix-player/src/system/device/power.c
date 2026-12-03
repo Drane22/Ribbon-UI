@@ -1,7 +1,3 @@
-/*
- * This file is largely LLM-written, be warned
- */
-
 #include "power.h"
 
 // LVGL 9.2 made lv_timer_t opaque. There is a lv_timer_set_period() but no

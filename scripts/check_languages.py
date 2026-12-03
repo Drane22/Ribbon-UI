@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 
-# NOTE: this file is entirely LLM written. don't trust it 100%
-
 """Check that every language file defines the same keys as English.ini.
 
 For each device folder under sonix-packer/assets/*/usr/resource/sonix/language:

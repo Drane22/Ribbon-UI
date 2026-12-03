@@ -3,7 +3,7 @@
 Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player). It uses LVGL for its touchscreen interface on the HiBy R1 and R3 Pro II. You can run the same interface in the Linux simulator with a folder of your own music.
 
 <p align="center">
-  <img src="previews/atelier/ribbon/startup.gif" width="300" alt="Start-up: a ribbon of colourful dots fills with the boot progress, the dot-matrix word RIBBON blinks in under it, then Home appears">
+  <img src="previews/atelier/ribbon/startup-dots.gif" width="300" alt="Start-up: a ribbon of colourful dots fills with the boot progress, the dot-matrix word RIBBON blinks in under it, then Home appears">
 </p>
 
 <table>
@@ -23,7 +23,7 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 <td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/library-tracks-r1.png" width="260" alt="All tracks list with each track's length"><br><sub><b>Track lengths in the library</b></sub></td>
 </tr>
 <tr>
-<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/startup.gif" width="260" alt="Dotted start-up animation"><br><sub><b>Dotted start-up</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/startup-dots.gif" width="260" alt="Dotted start-up animation"><br><sub><b>Dotted start-up</b></sub></td>
 <td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/listenbrainz-r1.png" width="260" alt="ListenBrainz settings page"><br><sub><b>ListenBrainz scrobbling</b></sub></td>
 <td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/desk-clock-r1.png" width="260" alt="Desk clock on a smooth album-coloured background"><br><sub><b>Smoother desk clock and screensaver</b></sub></td>
 </tr>
