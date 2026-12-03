@@ -19,7 +19,9 @@
 #include "src/system/net/http.h"
 #include "src/system/net/wifi.h"
 
-#define DEFAULT_REPO "Jepl4r/sonix-player"
+// Used only when system-info.json names no repo: this fork's releases,
+// never upstream Sonix, whose images would replace Ribbon UI.
+#define DEFAULT_REPO "Drane22/Ribbon-UI"
 
 // The API's own media type and version, as GitHub asks every client to send.
 #define API_HEADERS                                                                                                    \
