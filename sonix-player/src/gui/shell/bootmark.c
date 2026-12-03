@@ -4,8 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "bootmark_labels.h"
-
 // See bootmark.h. Everything is a dot on a square grid: a broad ribbon that
 // twists as it sweeps across the screen, and under it the word RIBBON in 5x7
 // dot-matrix letters. Lit dots take the Ribbon spectrum (the six theme
@@ -95,7 +93,6 @@ bootmark_t *bootmark_create(int w, int h, bool dark, int accent) {
 
 	col bg = rgbf(dark ? 0x0E0F16 : 0xF4F3FA);
 	col off = rgbf(dark ? 0x23263A : 0xDCDAE6);
-	col label_col = rgbf(dark ? 0x7A7E90 : 0x6E7080);
 	m->bg_r = (uint8_t)lroundf(bg.r * 255.0f);
 	m->bg_g = (uint8_t)lroundf(bg.g * 255.0f);
 	m->bg_b = (uint8_t)lroundf(bg.b * 255.0f);
@@ -171,9 +168,6 @@ bootmark_t *bootmark_create(int w, int h, bool dark, int accent) {
 	}
 
 	// --- Layout of the rectangle -------------------------------------------
-	const bootmark_label_t *label = h == 800   ? &BOOTMARK_LABELS[BOOTMARK_LABEL_R1]
-									: h == 720 ? &BOOTMARK_LABELS[BOOTMARK_LABEL_R3PII]
-											   : NULL;
 	float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
 	for (int i = 0; i < n; i++) {
 		minx = fminf(minx, dots[i].x - dots[i].r_lit);
@@ -181,15 +175,8 @@ bootmark_t *bootmark_create(int w, int h, bool dark, int accent) {
 		miny = fminf(miny, dots[i].y - dots[i].r_lit);
 		maxy = fmaxf(maxy, dots[i].y + dots[i].r_lit);
 	}
-	int label_x = label ? (w - label->w) / 2 : 0;
-	int label_y = (int)ceilf(word_y0 + 6.0f * word_pitch + word_pitch * 0.36f) + 20;
 	int x0 = (int)floorf(minx) - 3, x1 = (int)ceilf(maxx) + 3;
 	int y0 = (int)floorf(miny) - 3, y1 = (int)ceilf(maxy) + 3;
-	if (label) {
-		if (label_x - 2 < x0) x0 = label_x - 2;
-		if (label_x + label->w + 2 > x1) x1 = label_x + label->w + 2;
-		if (label_y + label->h + 2 > y1) y1 = label_y + label->h + 2;
-	}
 	m->x = x0 < 0 ? 0 : x0;
 	m->y = y0 < 0 ? 0 : y0;
 	m->w = (x1 > w ? w : x1) - m->x;
@@ -255,14 +242,6 @@ bootmark_t *bootmark_create(int w, int h, bool dark, int accent) {
 			if (d >= 0) {
 				gc = cmix(bg, off, cov_ghost[i]);
 				lc = cmix(bg, dots[d].lit, cov_lit[i]);
-			}
-			if (label) {
-				int lx = px + m->x - label_x, ly = py + m->y - label_y;
-				if (lx >= 0 && lx < label->w && ly >= 0 && ly < label->h) {
-					float a = (float)label->alpha[ly * label->w + lx] / 255.0f;
-					gc = cmix(gc, label_col, a);
-					lc = cmix(lc, label_col, a);
-				}
 			}
 			store(m->ghost + i * 3, gc);
 			store(m->lit + i * 3, lc);

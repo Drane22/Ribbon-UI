@@ -267,8 +267,7 @@ build_host/system/streaming/streamkeys.o build_target/system/streaming/streamkey
 .PHONY: boot-logos
 boot-logos:
 	@mkdir -p build_host/tools
-	python3 tools/make_boot_logos.py labels
-	$(CC) -O2 -Wall -I. tools/bootlogo_frames.c src/gui/shell/bootmark.c src/gui/shell/bootmark_labels.c -lm \
+	$(CC) -O2 -Wall -I. tools/bootlogo_frames.c src/gui/shell/bootmark.c -lm \
 		-o build_host/tools/bootlogo_frames
 	python3 tools/make_boot_logos.py jpegs build_host/tools/bootlogo_frames
 
@@ -317,7 +316,7 @@ test-os-features:
 
 test-bootmark:
 	@mkdir -p build_host/tests
-	$(CC) -O2 -Wall -I. tests/bootmark_tests.c src/gui/shell/bootmark.c src/gui/shell/bootmark_labels.c \
+	$(CC) -O2 -Wall -I. tests/bootmark_tests.c src/gui/shell/bootmark.c \
 		src/system/device/bootprogress.c src/system/core/config.c -lm -o build_host/tests/bootmark_tests
 	./build_host/tests/bootmark_tests
 

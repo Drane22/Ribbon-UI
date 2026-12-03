@@ -127,7 +127,7 @@ int main(void) {
 		check(480, 720, 0, accent);
 	}
 	check(480, 720, 1, 9);	  // an out-of-range accent falls back to the default
-	check(320, 480, 1, 0);	  // an unknown panel: no model name, still a sound mark
+	check(320, 480, 1, 0);	  // an unknown panel: still a sound mark
 	test_progress();
 	puts("Boot mark: ghost matches the logo, clean border, writing only adds, 180-degree turn; progress pacing passed.");
 	return 0;

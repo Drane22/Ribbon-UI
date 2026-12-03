@@ -6,14 +6,13 @@
 
 // The start-up mark, in dots: a broad ribbon of halftone dots that switches
 // on along its length, then the word RIBBON in 5x7 dot-matrix letters under
-// it, with the "ʀɪʙʙᴏɴ ᴜɪ · ʀ1" tag quietly underneath. Lit dots take the
+// it. Lit dots take the
 // Ribbon spectrum, dithered dot to dot. How much is lit follows the player's
 // real start-up progress (bootprogress.h); the finished mark blinks before
 // it dissolves into Home (bootmark_render_blink).
 //
 // Plain C and no LVGL, because three things draw it and must draw it alike:
-//   * tools/bootlogo_frames.c renders progress 0 -- the ghost and the model
-//     tag -- into the boot-logo JPEGs the firmware shows before the player
+//   * tools/bootlogo_frames.c renders progress 0 -- the ghost -- into the boot-logo JPEGs the firmware shows before the player
 //     runs (sonix-packer/assets/*/etc/boot-logo);
 //   * bootsplash.c writes the word into the framebuffer while the player is
 //     still starting, over exactly that picture;
@@ -25,8 +24,7 @@
 
 typedef struct bootmark bootmark_t;
 
-// For a screen of `w` x `h` (the model name is chosen by the height: 800 the
-// R1, 720 the R3 Pro II, anything else none), the theme and the accent (0-5,
+// For a screen of `w` x `h`, the theme and the accent (0-5,
 // theme.c's order). NULL when out of memory.
 bootmark_t *bootmark_create(int w, int h, bool dark, int accent);
 void bootmark_destroy(bootmark_t *m);
