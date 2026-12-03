@@ -443,7 +443,10 @@ build_from_release() (
     # The launch script (with the developer SD boot) and the launcher it
     # execs, from this tree rather than the base image.
     install -m 755 "$ASSETS_DIR/$model_dir/usr/bin/sonix_player.sh" "$root/usr/bin/sonix_player.sh"
-    [ -f "$LAUNCH_BIN" ] && install -m 755 "$LAUNCH_BIN" "$root/usr/bin/sonix_launch"
+    if [ -f "$LAUNCH_BIN" ]; then
+        require_target_elf "$LAUNCH_BIN"
+        install -m 755 "$LAUNCH_BIN" "$root/usr/bin/sonix_launch"
+    fi
     install -m 755 "$SCRIPT_DIR/verify-upt.sh" "$root/usr/bin/sonix_verify_upt.sh"
     install -m 644 "$assets/fonts/"inter-*.ttf "$assets/fonts/INTER-LICENSE.txt" "$resources/fonts/"
     # The base image's other faces are not free to pass on (FOT-Rodin,

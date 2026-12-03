@@ -762,6 +762,7 @@ static void crash_handler(int sig, siginfo_t *info, void *context) {
 #ifndef HOST_BUILD
 // Called instead of returning from main() when something has gone wrong.
 static void park(const char *reason) {
+	bootsplash_finish();
 	fprintf(stderr, "*** %s\n", reason);
 	fprintf(stderr, "*** staying alive so the device does not reboot; kill it over ADB to exit\n");
 	fflush(stderr);

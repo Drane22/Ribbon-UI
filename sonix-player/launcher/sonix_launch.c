@@ -23,29 +23,31 @@
 
 // o32: number in $2, arguments in $4-$7. On return $2 holds the result and $7
 // is non-zero when $2 is an errno, handed back here as a negative value.
-static long sys3(long n, long a, long b, long c) {
+// r2 is initialized to n and passed as "+r" (not "=&r" with a separate "ir"(n)
+// input) so GCC keeps it in $2 instead of spilling the output to another reg.
+static __attribute__((always_inline)) inline long sys3(long n, long a, long b, long c) {
+	register long r2 __asm__("$2") = n;
 	register long r4 __asm__("$4") = a;
 	register long r5 __asm__("$5") = b;
 	register long r6 __asm__("$6") = c;
 	register long r7 __asm__("$7");
-	register long r2 __asm__("$2");
-	__asm__ __volatile__("addu $2, $0, %2\n\tsyscall"
-						 : "=&r"(r2), "=r"(r7)
-						 : "ir"(n), "r"(r4), "r"(r5), "r"(r6)
+	__asm__ __volatile__("syscall"
+						 : "+r"(r2), "+r"(r4), "=r"(r7)
+						 : "r"(r5), "r"(r6)
 						 : "$1", "$3", "$8", "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$24", "$25", "hi",
 						   "lo", "memory");
 	return r7 && r2 > 0 ? -r2 : r2;
 }
 
-static long sys4(long n, long a, long b, long c, long d) {
+static __attribute__((always_inline)) inline long sys4(long n, long a, long b, long c, long d) {
+	register long r2 __asm__("$2") = n;
 	register long r4 __asm__("$4") = a;
 	register long r5 __asm__("$5") = b;
 	register long r6 __asm__("$6") = c;
 	register long r7 __asm__("$7") = d;
-	register long r2 __asm__("$2");
-	__asm__ __volatile__("addu $2, $0, %2\n\tsyscall"
-						 : "=&r"(r2), "+r"(r7)
-						 : "ir"(n), "r"(r4), "r"(r5), "r"(r6)
+	__asm__ __volatile__("syscall"
+						 : "+r"(r2), "+r"(r4), "+r"(r7)
+						 : "r"(r5), "r"(r6)
 						 : "$1", "$3", "$8", "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$24", "$25", "hi",
 						   "lo", "memory");
 	return r7 && r2 > 0 ? -r2 : r2;

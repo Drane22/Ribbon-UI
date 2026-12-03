@@ -37,7 +37,8 @@ if [ -f /usr/data/copy-from-sd0 ] &&
     chmod +x /tmp/sonix_player
     start_player /tmp/sonix_player
 else
-    # ensure sd0 is not mounted before starting the player
+    # ensure sd0 is not mounted and no partial copy stays in /tmp
+    rm -f /tmp/sonix_player
     if mountpoint -q /mnt/sd_0; then
         umount /mnt/sd_0
     fi
