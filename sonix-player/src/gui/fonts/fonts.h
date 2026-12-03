@@ -10,28 +10,30 @@
 // There are no fonts inside the binary. Everything is rendered through
 // FreeType from the faces shipped in /usr/resource/sonix/fonts:
 //
-//   default.otf   MiSans Regular -- Latin, Greek, Cyrillic, kana, full CJK
+//   inter-*.ttf   Inter -- Latin, Greek, Cyrillic; leads the chain
+//   default.otf   Noto Sans SC Regular -- kana and full CJK, behind Inter
 //   bold.otf      optional bold weight for the headings; regular stands in
 //                 when it is not there
-//   korean.otf    Hangul, and the few Japanese marks MiSans lacks (the
-//                 middle dot, the wave dash): a subset of Pretendard
-//                 matched to MiSans
-//   thai.otf      MiSans Thai
-//   arabic.otf    MiSans Arabic
-//   japanese.otf  FOT-Rodin, for kana, kanji and CJK punctuation when the
+//   korean.otf    Hangul, and the few Japanese marks the CJK face lacks
+//                 (the middle dot, the wave dash): a subset of Pretendard
+//   thai.ttf      Noto Sans Thai
+//   arabic.ttf    Noto Sans Arabic
+//   hebrew.otf    Noto Sans Hebrew
+//   japanese.otf  Noto Sans JP, for kana, kanji and CJK punctuation when the
 //                 interface is in Japanese
 //
-// The last four each have a -bold file for the bold sizes, optional like
+// The last five each have a -bold file for the bold sizes, optional like
 // bold.otf. fonts_init() opens them once and builds one fallback chain per
-// size: default answers first, Korean, Thai and Arabic fill in what it lacks.
-// In Japanese, Rodin answers the CJK letters ahead of default (see fonts.c).
+// size: default answers first, Korean, Thai, etc. fill in what it lacks.
+// In Japanese, Noto Sans JP answers the CJK letters ahead of default (see
+// fonts.c). Every face here is under the SIL Open Font License.
 // FreeType maps the files -- nothing is decoded up front -- and rendered
 // glyphs live in the shared FTC cache (LV_FREETYPE_CACHE_FT_GLYPH_CNT), so
 // memory stays flat no matter how much text is on screen.
 //
 // Arabic is drawn right to left and in its joined forms by LVGL itself
 // (LV_USE_BIDI and LV_USE_ARABIC_PERSIAN_CHARS in lv_conf.h); the face only
-// has to carry the presentation forms, which MiSans Arabic does.
+// has to carry the presentation forms, which Noto Sans Arabic does.
 //
 // These are real objects, not pointers, so `&font_ui_24` is a valid
 // lv_font_t * at every call site.

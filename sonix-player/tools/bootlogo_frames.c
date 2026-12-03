@@ -26,6 +26,12 @@ int main(int argc, char **argv) {
 	int as565 = argc > 7;
 
 	uint32_t bg = bootmark_background_rgb(m);
+	if (as565) {
+		// What the device fills the rest of the screen with.
+		uint16_t c = bootmark_background565(m);
+		bg = ((uint32_t)(((c >> 11) & 31) * 255 / 31) << 16) | ((uint32_t)(((c >> 5) & 63) * 255 / 63) << 8) |
+			 (uint32_t)((c & 31) * 255 / 31);
+	}
 	unsigned char *img = malloc((size_t)w * h * 3);
 	if (!img) return 1;
 	for (int i = 0; i < w * h; i++) {

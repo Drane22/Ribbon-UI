@@ -55,34 +55,25 @@
    document root when it starts the server, so the page renders in the face of
    the screen it came from.
 
-   Two names for each, because the container is not the same on every firmware:
-   some ship .ttf, some .otf. A `src` list is exactly the right tool for that --
-   the browser tries each in turn and keeps the first that loads and parses.
+   Inter, the face that leads the player's own chain: about 400 KB, where
+   the CJK face behind it is 8 MB. `swap` means the page draws at once in the
+   system font and changes over when the file lands; if it never lands, the
+   system font simply stays, and so it does for any CJK text in file names.
 
-   Not inlined: the regular face alone is 6.5 MB of full CJK coverage. `swap`
-   means the page draws immediately in the system font and changes over when the
-   file lands; if it never lands -- a firmware without it, or the page opened
-   from somewhere else -- the system font is simply what stays.
-
-   The bold is a family of its own rather than weight 700 of this one, and that
-   is deliberate. As weight 700 of "HiBy UI", a missing bold file would send
-   every heading to the system font while the body stayed in MiSans: half the
-   page in one face, half in another. As a separate family it just falls through
-   to the regular, and the browser synthesises the weight -- so the headings
-   look like headings either way.
+   The bold is a family of its own rather than weight 700 of this one, so a
+   missing bold file falls through to the regular with a synthesised weight
+   instead of sending the headings to another face.
    --------------------------------------------------------------------------- */
 @font-face {
   font-family: "HiBy UI";
-  src: url("fonts/default.ttf") format("truetype"),
-       url("fonts/default.otf") format("opentype");
+  src: url("fonts/inter-regular.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "HiBy UI Bold";
-  src: url("fonts/bold.ttf") format("truetype"),
-       url("fonts/bold.otf") format("opentype");
+  src: url("fonts/inter-bold.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -269,6 +260,9 @@ body.dragging { outline: 3px solid var(--accent); outline-offset: -3px; }
 .row .glyph.folder { color: var(--accent); }
 
 .row .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+a.name { color: inherit; text-decoration: none; }
+/* Keyboard users see where they are; a mouse or a finger gets no ring. */
+a:focus-visible, button:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .row .size { color: var(--text-dim); font-size: 13px; white-space: nowrap; text-align: right; }
 .row .date { display: none; }
 .row .menu { position: relative; }
@@ -439,6 +433,10 @@ body.dragging { outline: 3px solid var(--accent); outline-offset: -3px; }
 
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; }
+  .spin { animation-duration: 3s; } /* still shows it is working, without the whirl */
+}
 
 /* --- phone --- */
 @media (max-width: 460px) {
@@ -1017,7 +1015,7 @@ function draw() {
 
     row.innerHTML =
       '<span class="glyph' + (entry.dir ? " folder" : "") + '">' + icon(glyphFor(entry), "big") + "</span>" +
-      '<span class="name"></span>' +
+      (entry.dir ? '<a class="name" href="#"></a>' : '<span class="name"></span>') +
       '<span class="size">' + (entry.dir ? "" : humanSize(entry.size)) + "</span>" +
       '<span class="date">' + humanDate(entry.ctime) + "</span>" +
       '<span class="menu">' +
@@ -1027,6 +1025,13 @@ function draw() {
     row.querySelector(".name").textContent = entry.name;
 
     if (entry.dir) {
+      // The name is a real link, so a folder opens from the keyboard too;
+      // the rest of the row stays a larger target for a pointer.
+      row.querySelector("a.name").onclick = function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        load(entry.path);
+      };
       row.onclick = function (e) {
         if (e.target.closest(".menu")) { return; }
         load(entry.path);

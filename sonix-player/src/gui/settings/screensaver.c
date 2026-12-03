@@ -5,8 +5,10 @@
 #include <time.h>
 
 #include "lvgl/lvgl.h"
+#include "lvgl/src/misc/cache/instance/lv_image_cache.h"
 
 #include "src/gui/nowplaying/cover.h"
+#include "src/gui/nowplaying/ambient_field.h"
 #include "src/gui/nowplaying/ambient_palette.h"
 #include "src/gui/nowplaying/coverloader.h"
 #include "src/gui/fonts/fonts.h"
@@ -45,6 +47,13 @@ static lv_timer_t *clock_timer;
 static bool enabled;
 static bool desk_clock;
 static int screen_w, screen_h;
+
+// The album colours behind the saver, drawn by hand and dithered (see
+// ambient_field.h): a native gradient this tall steps visibly on the 16-bit
+// panel. Allocated while the saver is up, freed when it goes.
+static lv_obj_t *wash_img;
+static uint16_t *wash_px;
+static lv_image_dsc_t wash_dsc;
 static lv_obj_t *album_rule;
 
 // The desk clock (screensaver_desk_clock_enabled): a layout of its own, built
@@ -247,11 +256,52 @@ static void refresh_desk_live(const device_state_t *state) {
 	if (lv_image_get_src(desk_play_icon) != glyph) lv_image_set_src(desk_play_icon, glyph);
 }
 
+static void paint_wash(ambient_wash_t wash) {
+	lv_obj_set_style_bg_color(saver, lv_color_mix(wash.right, lv_color_hex(0x090C18), 55), 0);
+	lv_obj_set_style_bg_grad_dir(saver, LV_GRAD_DIR_NONE, 0);
+	if (!wash_px) wash_px = malloc((size_t)screen_w * (size_t)screen_h * sizeof(uint16_t));
+	if (!wash_px) {
+		lv_obj_set_hidden(wash_img, true); // the flat colour above stands in
+		return;
+	}
+	lv_color_t bottom = lv_color_mix(wash.right, lv_color_hex(0x090C18), 55);
+	ambient_field_spec_t spec = {
+		.left = lv_color_to_u32(wash.left) & 0xFFFFFF,
+		.right = lv_color_to_u32(lv_color_mix(wash.left, wash.right, 160)) & 0xFFFFFF,
+		.glow = lv_color_to_u32(lv_color_lighten(wash.left, 40)) & 0xFFFFFF,
+		.glow_strength = 90,
+		.glow_cx = screen_w / 2,
+		.glow_cy = screen_h * 2 / 5,
+		.glow_r = screen_w,
+		.floor = lv_color_to_u32(bottom) & 0xFFFFFF,
+		.fade_from = 150,
+		.fade_to = 1000,
+	};
+	ambient_field_render(wash_px, screen_w, screen_h, screen_w, &spec);
+	wash_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+	wash_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+	wash_dsc.header.w = (uint32_t)screen_w;
+	wash_dsc.header.h = (uint32_t)screen_h;
+	wash_dsc.header.stride = (uint32_t)screen_w * 2u;
+	wash_dsc.data_size = (uint32_t)screen_w * (uint32_t)screen_h * 2u;
+	wash_dsc.data = (const uint8_t *)wash_px;
+	lv_image_cache_drop(&wash_dsc);
+	lv_image_set_src(wash_img, &wash_dsc);
+	lv_obj_set_hidden(wash_img, false);
+	lv_obj_invalidate(wash_img);
+}
+
+static void drop_wash(void) {
+	if (!wash_px) return;
+	lv_obj_set_hidden(wash_img, true);
+	lv_image_set_src(wash_img, NULL);
+	lv_image_cache_drop(&wash_dsc);
+	free(wash_px);
+	wash_px = NULL;
+}
+
 static void refresh_desk(const device_state_t *state, const lv_image_dsc_t *cover) {
-	ambient_wash_t wash = ambient_cover_wash(cover);
-	lv_obj_set_style_bg_color(saver, wash.left, 0);
-	lv_obj_set_style_bg_grad_color(saver, lv_color_mix(wash.right, lv_color_hex(0x090C18), 55), 0);
-	lv_obj_set_style_bg_grad_dir(saver, LV_GRAD_DIR_VER, 0);
+	paint_wash(ambient_cover_wash(cover));
 
 	lv_obj_set_hidden(cover_box, true);
 	lv_obj_set_hidden(info_strip, true);
@@ -361,6 +411,7 @@ static void promote_next(void) {
 
 // Draws whatever is currently held. Nothing is decoded here.
 static void draw_from_folder(void) {
+	drop_wash(); // the photo fills the screen
 	lv_obj_set_style_image_opa(cover_placeholder, LV_OPA_COVER, 0);
 	lv_obj_set_height(info_strip, DEFAULT_STRIP_H);
 	lv_obj_set_flex_align(info_strip, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -445,9 +496,7 @@ static void refresh_content(void) {
 
 	const lv_image_dsc_t *cover = shown_cover;
 	ambient_wash_t wash = ambient_cover_wash(cover);
-	lv_obj_set_style_bg_color(saver, wash.left, 0);
-	lv_obj_set_style_bg_grad_color(saver, lv_color_mix(wash.right, lv_color_hex(0x090C18), 55), 0);
-	lv_obj_set_style_bg_grad_dir(saver, LV_GRAD_DIR_VER, 0);
+	paint_wash(wash);
 	lv_image_set_src(cover_placeholder, &ribbon_midnight);
 	lv_obj_set_style_image_opa(cover_placeholder, cover ? LV_OPA_20 : LV_OPA_60, 0);
 	lv_obj_set_hidden(cover_placeholder, false);
@@ -508,6 +557,7 @@ void screensaver_show(void) {
 // dismissed by a tap, by a finished swipe, or by switching the option off.
 static void finish_hide(void) {
 	lv_obj_set_hidden(saver, true);
+	drop_wash();
 	lv_obj_set_y(saver, 0);
 	lv_timer_pause(clock_timer);
 	// Let go of the player's pixels: it frees them at the next track change,
@@ -840,6 +890,11 @@ void screensaver_init(gui_config_t *cfg) {
 	lv_obj_add_event_cb(saver, drag_cb, LV_EVENT_PRESSING, NULL);
 	lv_obj_add_event_cb(saver, drag_cb, LV_EVENT_RELEASED, NULL);
 	lv_obj_add_event_cb(saver, drag_cb, LV_EVENT_PRESS_LOST, NULL);
+
+	wash_img = lv_image_create(saver);
+	lv_obj_set_pos(wash_img, 0, 0);
+	lv_obj_set_clickable(wash_img, false);
+	lv_obj_set_hidden(wash_img, true);
 
 	// The full-height frame holds the folder photo or the centred album sleeve.
 	cover_box = lv_obj_create(saver);

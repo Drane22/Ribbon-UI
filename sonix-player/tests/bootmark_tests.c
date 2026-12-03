@@ -62,6 +62,13 @@ static void check(int w, int h, int dark, int accent) {
 	}
 
 	// Turned through 180 degrees, pixel for pixel.
+	// The blink: fully up is the finished mark, fully down is the ghost.
+	bootmark_render(m, 1.0f, a, rw);
+	bootmark_render_blink(m, 1.0f, b, rw);
+	assert(memcmp(a, b, (size_t)n * sizeof(uint16_t)) == 0);
+	bootmark_render_blink(m, 0.0f, b, rw);
+	assert(memcmp(zero, b, (size_t)n * sizeof(uint16_t)) == 0);
+
 	bootmark_render_rotated(m, 0.6f, a, rw);
 	bootmark_render(m, 0.6f, b, rw);
 	for (int yy = 0; yy < rh; yy++) {

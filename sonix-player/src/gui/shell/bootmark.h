@@ -4,14 +4,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// The start-up mark: a satin ribbon writing "HiBy" in one connected stroke,
-// over a faint ghost of the word, with the model name quietly underneath.
-// How much is written follows the player's real start-up progress
-// (bootprogress.h); the ribbon ends in a half twist that shows its reverse.
+// The start-up mark, in dots: a broad ribbon of halftone dots that switches
+// on along its length, then the word RIBBON in 5x7 dot-matrix letters under
+// it, with the "ʀɪʙʙᴏɴ ᴜɪ · ʀ1" tag quietly underneath. Lit dots take the
+// Ribbon spectrum, dithered dot to dot. How much is lit follows the player's
+// real start-up progress (bootprogress.h); the finished mark blinks before
+// it dissolves into Home (bootmark_render_blink).
 //
 // Plain C and no LVGL, because three things draw it and must draw it alike:
 //   * tools/bootlogo_frames.c renders progress 0 -- the ghost and the model
-//     name -- into the boot-logo JPEGs the firmware shows before the player
+//     tag -- into the boot-logo JPEGs the firmware shows before the player
 //     runs (sonix-packer/assets/*/etc/boot-logo);
 //   * bootsplash.c writes the word into the framebuffer while the player is
 //     still starting, over exactly that picture;
@@ -44,6 +46,10 @@ void bootmark_render(const bootmark_t *m, float progress, uint16_t *dst, int str
 // The same, turned through 180 degrees, for a screen shown upside down:
 // `dst` is the rectangle's top-left as it lands on the turned screen.
 void bootmark_render_rotated(const bootmark_t *m, float progress, uint16_t *dst, int stride);
+
+// The finished mark with its dots at `level` (0 = back to unlit, 1 = fully
+// lit), for the blink at the end.
+void bootmark_render_blink(const bootmark_t *m, float level, uint16_t *dst, int stride);
 
 // Progress 0 at full precision, 3 bytes a pixel over the rectangle, for
 // tools/bootlogo_frames.c, which writes the boot-logo JPEGs.

@@ -6,63 +6,29 @@
 
 #include "bootmark_labels.h"
 
-// See bootmark.h. The word is laid out in "word units": baseline at y = 0,
-// caps about 106 high, the descender about 56 below, y up.
+// See bootmark.h. Everything is a dot on a square grid: a broad ribbon that
+// twists as it sweeps across the screen, and under it the word RIBBON in 5x7
+// dot-matrix letters. Lit dots take the Ribbon spectrum (the six theme
+// accents in a row), dithered from dot to dot between neighbouring colours
+// like an old palette display.
 
-#define SS 3			 // subsamples per pixel, per axis, for the coverage
-#define SEG_PER_SPAN 40	 // samples of the stroke between two of its points
-#define HALF_WIDTH 9.0f	 // the ribbon's half-width at its widest, word units
-#define NIB 0.62f		 // the angle the flat ribbon is held at, radians
-#define NONE 0xFFFF		 // no stroke
+#define SS 3		  // subsamples per pixel, per axis, for the dots' edges
+#define NONE 0xFFFF	  // no dot here
+#define RIBBON_END 0.82f // progress at which the ribbon is complete; the word follows
 
 typedef struct {
-	float x, y;
-} pt;
-
-// The stroke, through these points (a centripetal Catmull-Rom passes through
-// each). One connected line from the hook on the H to the tail of the y.
-static const pt PATH[] = {
-	// a small hook at the top of the H, then down its left stem
-	{-2, 86}, {8, 102}, {22, 106}, {18, 74}, {12, 36}, {8, 4},
-	// back up the stem to mid-height, then flat across the crossbar
-	{12, 28}, {20, 52}, {40, 60}, {62, 61}, {80, 58},
-	// right stem: up to the cap line, down to the baseline
-	{84, 84}, {90, 106}, {86, 76}, {80, 36}, {78, 6},
-	// join to i
-	{90, 2}, {104, 18}, {114, 48},
-	// down the i
-	{110, 20}, {114, 2}, {128, 6},
-	// B: up the stem
-	{140, 36}, {148, 72}, {154, 106},
-	// top bowl
-	{180, 108}, {192, 90}, {182, 70}, {158, 58},
-	// bottom bowl
-	{186, 54}, {198, 30}, {186, 6}, {162, 0}, {148, 8},
-	// under the bowl and up into y
-	{168, -4}, {194, 4}, {210, 30}, {212, 50},
-	// y: first arm down and up
-	{210, 22}, {220, 6}, {234, 14}, {244, 50},
-	// descender, loop, and the tail with its twist
-	{240, 10}, {232, -26}, {218, -54}, {200, -56}, {198, -38}, {222, -22}, {258, -8}, {290, 8},
-};
-#define NP ((int)(sizeof(PATH) / sizeof(PATH[0])))
-#define AFTER_I 21				 // PATH index where the i is finished: its dot is written then
-static const pt DOT = {119, 80}; // the i's dot, a small square of ribbon on its corner
+	float r, g, b;
+} col;
 
 struct bootmark {
 	int x, y, w, h;
 	uint8_t bg_r, bg_g, bg_b;
 	// Per pixel of the rectangle.
-	uint8_t *ghost;	   // 3 bytes: nothing written yet (and the boot logo)
-	uint16_t *written; // RGB565: the stroke written through here
-	uint16_t *mid;	   // RGB565: at a crossing, the lower stroke written, the upper not
-	uint16_t *top;	   // progress (0..65534) from which the upper stroke here is written; NONE
-	uint16_t *under;   // the same for the stroke it crosses; NONE
+	uint8_t *ghost;	   // 3 bytes: not yet lit (and the boot logo)
+	uint8_t *lit;	   // 3 bytes: lit at full strength
+	uint16_t *lit565;  // the same, ready to draw
+	uint16_t *thr;	   // progress (0..65534) from which the pixel's dot is lit; NONE
 };
-
-typedef struct {
-	float r, g, b;
-} col;
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 static col rgbf(uint32_t c) {
@@ -71,253 +37,252 @@ static col rgbf(uint32_t c) {
 static col cmix(col a, col b, float t) {
 	return (col){a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t};
 }
-static uint16_t to565(col c) {
-	int r = (int)lroundf(clampf(c.r, 0, 1) * 255.0f), g = (int)lroundf(clampf(c.g, 0, 1) * 255.0f),
-		b = (int)lroundf(clampf(c.b, 0, 1) * 255.0f);
-	return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+static uint16_t pack565(const uint8_t *c) {
+	return (uint16_t)(((c[0] & 0xF8) << 8) | ((c[1] & 0xFC) << 3) | (c[2] >> 3));
+}
+static void store(uint8_t *out, col c) {
+	out[0] = (uint8_t)lroundf(clampf(c.r, 0, 1) * 255.0f);
+	out[1] = (uint8_t)lroundf(clampf(c.g, 0, 1) * 255.0f);
+	out[2] = (uint8_t)lroundf(clampf(c.b, 0, 1) * 255.0f);
 }
 
-// theme.c's accents, in its order.
-static const uint32_t ACCENTS[6] = {0xB9DCFA, 0xFF7800, 0xE5A50A, 0x2EC27E, 0x9141AC, 0xD56199};
+// The Ribbon spectrum: theme.c's accents, ordered round the colour wheel.
+static const uint32_t SPECTRUM[] = {0xD56199, 0x9141AC, 0x6F7FE0, 0xB9DCFA, 0x2EC27E, 0xE5A50A, 0xFF7800};
+#define NSPEC ((int)(sizeof(SPECTRUM) / sizeof(SPECTRUM[0])))
+static const uint8_t BAYER4[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 
-static pt catmull(pt p0, pt p1, pt p2, pt p3, float t) {
-	float d01 = sqrtf(hypotf(p1.x - p0.x, p1.y - p0.y)) + 1e-4f;
-	float d12 = sqrtf(hypotf(p2.x - p1.x, p2.y - p1.y)) + 1e-4f;
-	float d23 = sqrtf(hypotf(p3.x - p2.x, p3.y - p2.y)) + 1e-4f;
-	float t0 = 0, t1 = d01, t2 = t1 + d12, t3 = t2 + d23;
-	float u = t1 + (t2 - t1) * t;
-#define LERP(a, b, ta, tb) \
-	(pt) { ((tb - u) * a.x + (u - ta) * b.x) / (tb - ta), ((tb - u) * a.y + (u - ta) * b.y) / (tb - ta) }
-	pt a1 = LERP(p0, p1, t0, t1), a2 = LERP(p1, p2, t1, t2), a3 = LERP(p2, p3, t2, t3);
-	pt b1 = LERP(a1, a2, t0, t2), b2 = LERP(a2, a3, t1, t3);
-	return LERP(b1, b2, t1, t2);
-#undef LERP
+// A dot's colour at `t` (0..1) along the spectrum. No blend: each dot takes
+// one palette colour, picked by an ordered dither on its grid position.
+static col spectrum(float t, int gx, int gy, bool dark) {
+	t = clampf(t, 0.0f, 0.9999f) * (float)(NSPEC - 1);
+	int i = (int)t;
+	float f = t - (float)i;
+	col c = rgbf(SPECTRUM[f * 16.0f > (float)BAYER4[gy & 3][gx & 3] + 0.5f ? i + 1 : i]);
+	// On the light paper the pale stops would vanish: take them down a little.
+	return dark ? c : cmix(c, rgbf(0x20243B), 0.22f);
 }
 
-// One subsample of the grid: which part of the stroke covers it, and how lit.
+// 5x7 capitals, drawn for this mark.
+static const char *const GLYPH_R[7] = {"1110", "1001", "1001", "1110", "1010", "1001", "1001"};
+static const char *const GLYPH_I[7] = {"111", "010", "010", "010", "010", "010", "111"};
+static const char *const GLYPH_B[7] = {"1110", "1001", "1001", "1110", "1001", "1001", "1110"};
+static const char *const GLYPH_O[7] = {"0110", "1001", "1001", "1001", "1001", "1001", "0110"};
+static const char *const GLYPH_N[7] = {"1001", "1101", "1101", "1011", "1011", "1001", "1001"};
+static const char *const *const WORD[] = {GLYPH_R, GLYPH_I, GLYPH_B, GLYPH_B, GLYPH_O, GLYPH_N};
+#define NLETTERS 6
+
 typedef struct {
-	uint16_t top, under; // progress values, NONE when nothing
-	int8_t shade;		 // -127..127: the light on the ribbon there; negative = its reverse face
-} cell_t;
+	float x, y;	   // centre, screen pixels
+	float r_lit;   // radius once lit
+	float r_ghost; // radius before; 0 for none
+	uint16_t thr;  // progress at which it lights, 0..65534
+	col lit;
+} dot_t;
 
-static col cloth_colour(float sh, col deep, col base, col hi) {
-	if (sh >= 0) return cmix(cmix(deep, base, clampf(sh * 1.6f, 0, 1)), hi, clampf((sh - 0.6f) * 2.2f, 0, 1));
-	return cmix(deep, base, 0.35f * -sh);
+// The ribbon's spine at `t` (0..1) and its half-width there, in units of the
+// screen width: a rising and falling sweep, narrowing where it twists.
+static void ribbon_at(float t, float *x, float *y, float *hw) {
+	*x = 0.15f + t * 0.70f;
+	*y = -0.115f * sinf(t * 3.14159f * 1.6f - 0.5f);
+	*hw = 0.071f * (0.18f + 0.82f * fabsf(cosf(t * 3.14159f * 1.5f)));
 }
 
 bootmark_t *bootmark_create(int w, int h, bool dark, int accent) {
+	(void)accent; // the spectrum is every accent at once
 	if (w <= 0 || h <= 0) return NULL;
-	if (accent < 0 || accent > 5) accent = 0;
 	bootmark_t *m = calloc(1, sizeof(*m));
 	if (!m) return NULL;
 
-	col bg = rgbf(dark ? 0x10121D : 0xF4F3FA);
-	col ink = rgbf(dark ? 0xEDEDF2 : 0x20243B);
-	col acc = rgbf(ACCENTS[accent]);
-	float lum = 0.2126f * acc.r + 0.7152f * acc.g + 0.0722f * acc.b;
-	// On the light theme a pale accent would vanish into the paper: deepen it.
-	col base = dark ? acc : cmix(acc, rgbf(0x20243B), 0.18f + 0.55f * clampf(lum - 0.45f, 0.0f, 1.0f));
-	col hi = cmix(base, rgbf(0xFFFFFF), dark ? 0.5f : 0.38f);
-	col deep = cmix(base, dark ? rgbf(0x0B0C18) : rgbf(0x20243B), 0.5f);
-	col ghost = cmix(bg, ink, dark ? 0.10f : 0.09f);
-	col label_col = rgbf(dark ? 0x85858B : 0x6E7080);
+	col bg = rgbf(dark ? 0x0E0F16 : 0xF4F3FA);
+	col off = rgbf(dark ? 0x23263A : 0xDCDAE6);
+	col label_col = rgbf(dark ? 0x7A7E90 : 0x6E7080);
 	m->bg_r = (uint8_t)lroundf(bg.r * 255.0f);
 	m->bg_g = (uint8_t)lroundf(bg.g * 255.0f);
 	m->bg_b = (uint8_t)lroundf(bg.b * 255.0f);
 
-	// The stroke, sampled densely and measured, so progress is pen distance.
-	int ns = (NP - 1) * SEG_PER_SPAN + 1;
-	pt *s = malloc(sizeof(pt) * (size_t)ns);
-	float *len = malloc(sizeof(float) * (size_t)ns);
-	if (!s || !len) {
-		free(s);
-		free(len);
+	// --- The dots -----------------------------------------------------------
+	float unit = (float)w;
+	float pitch = roundf(unit / 60.0f);		   // 8 px on a 480-wide screen
+	float ribbon_cy = (float)h * 0.40f;
+	float word_pitch = roundf(unit * 0.019f);  // 9 px
+	int word_cols = 0;
+	for (int l = 0; l < NLETTERS; l++) word_cols += (int)strlen(WORD[l][0]) + 1;
+	word_cols -= 1;
+	float word_w = (float)(word_cols - 1) * word_pitch;
+	float word_x0 = ((float)w - word_w) * 0.5f;
+	float word_y0 = ribbon_cy + unit * 0.20f;
+
+	int grid_w = (int)((float)w / pitch), grid_h = (int)(unit * 0.36f / pitch);
+	int cap = grid_w * grid_h + 7 * word_cols;
+	dot_t *dots = malloc(sizeof(dot_t) * (size_t)cap);
+	if (!dots) {
 		free(m);
 		return NULL;
 	}
 	int n = 0;
-	for (int i = 0; i < NP - 1; i++) {
-		pt p0 = PATH[i > 0 ? i - 1 : 0], p1 = PATH[i], p2 = PATH[i + 1], p3 = PATH[i + 2 < NP ? i + 2 : NP - 1];
-		for (int k = 0; k < SEG_PER_SPAN; k++) s[n++] = catmull(p0, p1, p2, p3, (float)k / SEG_PER_SPAN);
-	}
-	s[n++] = PATH[NP - 1];
-	len[0] = 0;
-	for (int i = 1; i < n; i++) len[i] = len[i - 1] + hypotf(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
-	float total = len[n - 1];
-	float dot_u = len[AFTER_I * SEG_PER_SPAN] / total;
 
-	// Layout: the word about 62% of the screen's width, its cap height
-	// centred a little above the middle, the model name 24 px under the
-	// descender.
-	float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
-	for (int i = 0; i < n; i++) {
-		minx = fminf(minx, s[i].x);
-		maxx = fmaxf(maxx, s[i].x);
-		miny = fminf(miny, s[i].y);
-		maxy = fmaxf(maxy, s[i].y);
+	// Ribbon: every grid point inside the band, lit in order along it. Dots
+	// shrink towards the band's edges, so it reads as rounded cloth.
+	enum { SAMPLES = 240 };
+	float sx[SAMPLES + 1], sy[SAMPLES + 1], shw[SAMPLES + 1];
+	for (int i = 0; i <= SAMPLES; i++) {
+		ribbon_at((float)i / SAMPLES, &sx[i], &sy[i], &shw[i]);
+		sx[i] *= unit;
+		sy[i] = ribbon_cy + sy[i] * unit;
+		shw[i] *= unit;
 	}
-	float k = (float)w * 0.62f / (maxx - minx);
-	float ox = (float)w * 0.5f - (minx + maxx) * 0.5f * k; // screen x of word x = 0
-	float oy = (float)h * 0.44f + 53.0f * k;			   // screen y of the baseline
+	float top = ribbon_cy - unit * 0.18f;
+	for (int gy = 0; gy < grid_h; gy++) {
+		for (int gx = 0; gx < grid_w; gx++) {
+			float X = ((float)gx + 0.5f) * pitch, Y = top + ((float)gy + 0.5f) * pitch;
+			float best_e = 2.0f, best_t = 0;
+			for (int i = 0; i <= SAMPLES; i++) {
+				float e = hypotf(X - sx[i], Y - sy[i]) / shw[i];
+				// The first pass of the band that covers the point owns it.
+				if (e < 1.0f) {
+					best_e = e;
+					best_t = (float)i / SAMPLES;
+					break;
+				}
+			}
+			if (best_e >= 1.0f) continue;
+			dots[n++] = (dot_t){X, Y, pitch * (0.40f - 0.17f * best_e), pitch * 0.15f,
+								(uint16_t)lroundf(best_t * RIBBON_END * 65534.0f), spectrum(best_t, gx, gy, dark)};
+		}
+	}
+
+	// Word: column by column, left to right, once the ribbon is done. No
+	// ghost: it appears, it is not traced.
+	int col0 = 0;
+	for (int l = 0; l < NLETTERS; l++) {
+		int lw = (int)strlen(WORD[l][0]);
+		for (int r = 0; r < 7; r++) {
+			for (int c = 0; c < lw; c++) {
+				if (WORD[l][r][c] != '1') continue;
+				int gc = col0 + c;
+				float k = (float)gc / (float)(word_cols - 1);
+				float u = RIBBON_END + (1.0f - RIBBON_END) * k;
+				dots[n++] = (dot_t){word_x0 + (float)gc * word_pitch, word_y0 + (float)r * word_pitch,
+									word_pitch * 0.36f, 0.0f, (uint16_t)lroundf(u * 65534.0f),
+									spectrum(k, gc, r, dark)};
+			}
+		}
+		col0 += lw + 1;
+	}
+
+	// --- Layout of the rectangle -------------------------------------------
 	const bootmark_label_t *label = h == 800   ? &BOOTMARK_LABELS[BOOTMARK_LABEL_R1]
 									: h == 720 ? &BOOTMARK_LABELS[BOOTMARK_LABEL_R3PII]
 											   : NULL;
-	float pad = HALF_WIDTH * k + 4.0f;
-	int x0 = (int)floorf(ox + minx * k - pad), x1 = (int)ceilf(ox + maxx * k + pad);
-	int y0 = (int)floorf(oy - maxy * k - pad), y1 = (int)ceilf(oy - miny * k + pad);
-	int label_x = label ? (w - label->w) / 2 : 0;
-	int label_y = (int)ceilf(oy - miny * k) + 24;
-	if (label) {
-		if (label_x < x0) x0 = label_x;
-		if (label_x + label->w > x1) x1 = label_x + label->w;
-		if (label_y + label->h > y1) y1 = label_y + label->h;
+	float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
+	for (int i = 0; i < n; i++) {
+		minx = fminf(minx, dots[i].x - dots[i].r_lit);
+		maxx = fmaxf(maxx, dots[i].x + dots[i].r_lit);
+		miny = fminf(miny, dots[i].y - dots[i].r_lit);
+		maxy = fmaxf(maxy, dots[i].y + dots[i].r_lit);
 	}
-	x1 += 2; // a plain-background border all round
-	y1 += 2;
-	x0 -= 2;
-	y0 -= 2;
+	int label_x = label ? (w - label->w) / 2 : 0;
+	int label_y = (int)ceilf(word_y0 + 6.0f * word_pitch + word_pitch * 0.36f) + 20;
+	int x0 = (int)floorf(minx) - 3, x1 = (int)ceilf(maxx) + 3;
+	int y0 = (int)floorf(miny) - 3, y1 = (int)ceilf(maxy) + 3;
+	if (label) {
+		if (label_x - 2 < x0) x0 = label_x - 2;
+		if (label_x + label->w + 2 > x1) x1 = label_x + label->w + 2;
+		if (label_y + label->h + 2 > y1) y1 = label_y + label->h + 2;
+	}
 	m->x = x0 < 0 ? 0 : x0;
 	m->y = y0 < 0 ? 0 : y0;
 	m->w = (x1 > w ? w : x1) - m->x;
 	m->h = (y1 > h ? h : y1) - m->y;
 
 	size_t npx = (size_t)m->w * (size_t)m->h;
-	int gw = m->w * SS, gh = m->h * SS;
-	cell_t *grid = malloc(sizeof(cell_t) * (size_t)gw * (size_t)gh);
 	m->ghost = malloc(npx * 3);
-	m->written = malloc(npx * 2);
-	m->mid = malloc(npx * 2);
-	m->top = malloc(npx * 2);
-	m->under = malloc(npx * 2);
-	if (!grid || !m->ghost || !m->written || !m->mid || !m->top || !m->under) {
-		free(grid);
-		free(s);
-		free(len);
+	m->lit = malloc(npx * 3);
+	m->lit565 = malloc(npx * 2);
+	m->thr = malloc(npx * 2);
+	if (!m->ghost || !m->lit || !m->lit565 || !m->thr) {
+		free(dots);
 		bootmark_destroy(m);
 		return NULL;
 	}
-	for (size_t i = 0; i < (size_t)gw * gh; i++) grid[i] = (cell_t){NONE, NONE, 0};
 
-	// Draw the ribbon onto the subsample grid in writing order: later parts of
-	// the stroke lie over earlier ones, and remember what they cross.
-	float nx = cosf(NIB + 1.5708f), ny = sinf(NIB + 1.5708f);
-	for (int i = 0; i < n - 1; i++) {
-		float u = len[i] / total;
-		float ang = atan2f(s[i + 1].y - s[i].y, s[i + 1].x - s[i].x);
-		// A flat ribbon held at the nib angle: wide across it, thin along it.
-		float wfac = 0.28f + 0.72f * fabsf(sinf(ang - NIB));
-		float face = 1.0f;
-		float tail = (u - 0.9f) / 0.1f;
-		if (tail > 0) {
-			// The signature: the tail turns over and shows its reverse.
-			float tw = cosf(tail * 3.14159f);
-			wfac *= fabsf(tw) * 0.9f + 0.1f;
-			if (tw < 0) face = -1.0f;
-		}
-		float hw = HALF_WIDTH * wfac * (0.35f + 0.65f * clampf(u / 0.025f, 0, 1));
-		float shade = (0.5f + 0.5f * sinf(ang * 2.0f + 0.8f)) * face; // light catching the turns
-		pt q[4] = {{s[i].x - nx * hw, s[i].y - ny * hw}, {s[i + 1].x - nx * hw, s[i + 1].y - ny * hw},
-				   {s[i + 1].x + nx * hw, s[i + 1].y + ny * hw}, {s[i].x + nx * hw, s[i].y + ny * hw}};
-		float qx[4], qy[4], ymin = 1e9f, ymax = -1e9f;
-		for (int c = 0; c < 4; c++) {
-			qx[c] = (ox + q[c].x * k - (float)m->x) * SS;
-			qy[c] = (oy - q[c].y * k - (float)m->y) * SS;
-			ymin = fminf(ymin, qy[c]);
-			ymax = fmaxf(ymax, qy[c]);
-		}
-		uint16_t uq = (uint16_t)lroundf(u * 65534.0f);
-		for (int y = (int)fmaxf(0, floorf(ymin)); y <= (int)fminf((float)(gh - 1), ceilf(ymax)); y++) {
-			float yc = (float)y + 0.5f, xl = 1e9f, xr = -1e9f;
-			for (int c = 0; c < 4; c++) {
-				int d = (c + 1) & 3;
-				if ((yc < qy[c]) == (yc < qy[d])) continue;
-				float x = qx[c] + (yc - qy[c]) * (qx[d] - qx[c]) / (qy[d] - qy[c]);
-				xl = fminf(xl, x);
-				xr = fmaxf(xr, x);
-			}
-			if (xl > xr) continue;
-			for (int x = (int)fmaxf(0, floorf(xl - 0.4f)); x <= (int)fminf((float)(gw - 1), ceilf(xr + 0.4f) - 1);
-				 x++) {
-				cell_t *c = &grid[(size_t)y * gw + x];
-				if (c->top != NONE && uq - c->top > 1300) c->under = c->top; // a crossing, not a neighbour
-				c->top = uq;
-				c->shade = (int8_t)lroundf(shade * 127.0f);
+	// --- Down to pixels -----------------------------------------------------
+	// Dots never overlap (radius < half the pitch), so each pixel belongs to
+	// at most one: the nearest. Its coverage is measured on a 3x3 grid.
+	float *cov_lit = calloc(npx, sizeof(float));
+	float *cov_ghost = calloc(npx, sizeof(float));
+	int *owner = malloc(npx * sizeof(int));
+	if (!cov_lit || !cov_ghost || !owner) {
+		free(cov_lit);
+		free(cov_ghost);
+		free(owner);
+		free(dots);
+		bootmark_destroy(m);
+		return NULL;
+	}
+	for (size_t i = 0; i < npx; i++) owner[i] = -1;
+	for (int d = 0; d < n; d++) {
+		const dot_t *dt = &dots[d];
+		int px0 = (int)floorf(dt->x - dt->r_lit) - m->x, px1 = (int)ceilf(dt->x + dt->r_lit) - m->x;
+		int py0 = (int)floorf(dt->y - dt->r_lit) - m->y, py1 = (int)ceilf(dt->y + dt->r_lit) - m->y;
+		for (int py = py0; py <= py1; py++) {
+			if (py < 0 || py >= m->h) continue;
+			for (int px = px0; px <= px1; px++) {
+				if (px < 0 || px >= m->w) continue;
+				int lit = 0, gh = 0;
+				for (int sy = 0; sy < SS; sy++) {
+					for (int sx = 0; sx < SS; sx++) {
+						float X = (float)(px + m->x) + ((float)sx + 0.5f) / SS;
+						float Y = (float)(py + m->y) + ((float)sy + 0.5f) / SS;
+						float dd = hypotf(X - dt->x, Y - dt->y);
+						lit += dd <= dt->r_lit;
+						gh += dd <= dt->r_ghost;
+					}
+				}
+				if (!lit) continue;
+				size_t i = (size_t)py * m->w + px;
+				owner[i] = d;
+				cov_lit[i] = (float)lit / (SS * SS);
+				cov_ghost[i] = (float)gh / (SS * SS);
 			}
 		}
 	}
-	// The i's dot, written the moment the i is.
-	uint16_t dq = (uint16_t)lroundf(dot_u * 65534.0f);
-	for (int y = 0; y < gh; y++) {
-		for (int x = 0; x < gw; x++) {
-			float px = ((float)x + 0.5f) / SS + (float)m->x, py = ((float)y + 0.5f) / SS + (float)m->y;
-			float ddx = (px - (ox + DOT.x * k)) / k, ddy = (py - (oy - DOT.y * k)) / k;
-			float r = fabsf(ddx * 0.8f + ddy * 0.6f) + fabsf(-ddx * 0.6f + ddy * 0.8f);
-			if (r < 7.0f) grid[(size_t)y * gw + x] = (cell_t){dq, NONE, 90};
-		}
-	}
-
-	// Down to pixels: three finished colours each, and the two thresholds.
 	for (int py = 0; py < m->h; py++) {
 		for (int px = 0; px < m->w; px++) {
-			col g = {0, 0, 0}, wr = {0, 0, 0}, md = {0, 0, 0};
-			int top = -1, under = -1;
-			for (int sy = 0; sy < SS; sy++) {
-				for (int sx = 0; sx < SS; sx++) {
-					const cell_t *c = &grid[(size_t)(py * SS + sy) * gw + px * SS + sx];
-					if (c->top != NONE && c->top > top) top = c->top;
-					if (c->under != NONE && c->under > under) under = c->under;
-				}
+			size_t i = (size_t)py * m->w + px;
+			int d = owner[i];
+			col gc = bg, lc = bg;
+			if (d >= 0) {
+				gc = cmix(bg, off, cov_ghost[i]);
+				lc = cmix(bg, dots[d].lit, cov_lit[i]);
 			}
-			for (int sy = 0; sy < SS; sy++) {
-				for (int sx = 0; sx < SS; sx++) {
-					const cell_t *c = &grid[(size_t)(py * SS + sy) * gw + px * SS + sx];
-					col cloth = c->top != NONE ? cloth_colour((float)c->shade / 127.0f, deep, base, hi) : bg;
-					col gc = c->top != NONE ? ghost : bg;
-					// At "mid" the pixel's upper stroke is still a ghost and the
-					// stroke it crosses is written.
-					col mc = c->top == NONE ? bg : (c->under != NONE ? cmix(deep, base, 0.85f) : ghost);
-					g.r += gc.r, g.g += gc.g, g.b += gc.b;
-					wr.r += cloth.r, wr.g += cloth.g, wr.b += cloth.b;
-					md.r += mc.r, md.g += mc.g, md.b += mc.b;
-				}
-			}
-			float inv = 1.0f / (SS * SS);
-			g = (col){g.r * inv, g.g * inv, g.b * inv};
-			wr = (col){wr.r * inv, wr.g * inv, wr.b * inv};
-			md = (col){md.r * inv, md.g * inv, md.b * inv};
-			// The model name, the same in every state.
 			if (label) {
 				int lx = px + m->x - label_x, ly = py + m->y - label_y;
 				if (lx >= 0 && lx < label->w && ly >= 0 && ly < label->h) {
 					float a = (float)label->alpha[ly * label->w + lx] / 255.0f;
-					g = cmix(g, label_col, a);
-					wr = cmix(wr, label_col, a);
-					md = cmix(md, label_col, a);
+					gc = cmix(gc, label_col, a);
+					lc = cmix(lc, label_col, a);
 				}
 			}
-			size_t i = (size_t)py * m->w + px;
-			m->ghost[i * 3] = (uint8_t)lroundf(clampf(g.r, 0, 1) * 255.0f);
-			m->ghost[i * 3 + 1] = (uint8_t)lroundf(clampf(g.g, 0, 1) * 255.0f);
-			m->ghost[i * 3 + 2] = (uint8_t)lroundf(clampf(g.b, 0, 1) * 255.0f);
-			m->written[i] = to565(wr);
-			m->mid[i] = to565(md);
-			m->top[i] = top < 0 ? NONE : (uint16_t)top;
-			m->under[i] = under < 0 ? NONE : (uint16_t)under;
+			store(m->ghost + i * 3, gc);
+			store(m->lit + i * 3, lc);
+			m->lit565[i] = pack565(m->lit + i * 3);
+			m->thr[i] = d >= 0 ? dots[d].thr : NONE;
 		}
 	}
-	free(grid);
-	free(s);
-	free(len);
+	free(cov_lit);
+	free(cov_ghost);
+	free(owner);
+	free(dots);
 	return m;
 }
 
 void bootmark_destroy(bootmark_t *m) {
 	if (!m) return;
 	free(m->ghost);
-	free(m->written);
-	free(m->mid);
-	free(m->top);
-	free(m->under);
+	free(m->lit);
+	free(m->lit565);
+	free(m->thr);
 	free(m);
 }
 
@@ -338,35 +303,40 @@ void bootmark_rect(const bootmark_t *m, int *x, int *y, int *w, int *h) {
 
 const uint8_t *bootmark_still_rgb(const bootmark_t *m) { return m->ghost; }
 
-// Straight truncation to RGB565, as LVGL and the splash fill the rest of the
-// screen, so the rectangle's edge never shows.
-static inline uint16_t ghost565(const uint8_t *g) {
-	return (uint16_t)(((g[0] & 0xF8) << 8) | ((g[1] & 0xFC) << 3) | (g[2] >> 3));
-}
-
-static void render(const bootmark_t *m, float progress, uint16_t *dst, int stride, bool turned) {
+// `glow` 0..256 scales how far a lit pixel stands from its ghost; 256 is fully
+// lit. Only the finished mark blinks, so below 256 every dot counts as lit.
+static void render(const bootmark_t *m, float progress, int glow, uint16_t *dst, int stride, bool turned) {
 	int p = progress <= 0.0f ? -1 : (progress >= 1.0f ? 65534 : (int)(progress * 65534.0f));
 	for (int y = 0; y < m->h; y++) {
 		uint16_t *row = turned ? dst + (size_t)(m->h - 1 - y) * stride + (m->w - 1) : dst + (size_t)y * stride;
 		int step = turned ? -1 : 1;
 		size_t i = (size_t)y * m->w;
 		for (int x = 0; x < m->w; x++, i++, row += step) {
-			uint16_t t = m->top[i];
-			if (t != NONE && p >= t) {
-				*row = m->written[i];
-			} else if (t != NONE && m->under[i] != NONE && p >= m->under[i]) {
-				*row = m->mid[i];
+			uint16_t t = m->thr[i];
+			const uint8_t *g = m->ghost + i * 3;
+			if (t == NONE || p < t) {
+				*row = pack565(g);
+			} else if (glow >= 256) {
+				*row = m->lit565[i];
 			} else {
-				*row = ghost565(m->ghost + i * 3);
+				const uint8_t *l = m->lit + i * 3;
+				uint8_t c[3];
+				for (int k = 0; k < 3; k++) c[k] = (uint8_t)(g[k] + (((int)l[k] - g[k]) * glow >> 8));
+				*row = pack565(c);
 			}
 		}
 	}
 }
 
 void bootmark_render(const bootmark_t *m, float progress, uint16_t *dst, int stride) {
-	render(m, progress, dst, stride, false);
+	render(m, progress, 256, dst, stride, false);
 }
 
 void bootmark_render_rotated(const bootmark_t *m, float progress, uint16_t *dst, int stride) {
-	render(m, progress, dst, stride, true);
+	render(m, progress, 256, dst, stride, true);
+}
+
+void bootmark_render_blink(const bootmark_t *m, float level, uint16_t *dst, int stride) {
+	int glow = (int)lroundf(clampf(level, 0.0f, 1.0f) * 256.0f);
+	render(m, 1.0f, glow, dst, stride, false);
 }

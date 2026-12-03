@@ -1953,7 +1953,7 @@ void keyboard_style_caret(lv_obj_t *field) {
 // ---------------------------------------------------------------------------
 // password bullets
 //
-// MiSans gives U+2022 -- the bullet LVGL substitutes for each character -- the
+// The main face gives U+2022 -- the bullet LVGL substitutes for each character -- the
 // width of an ideograph: 1000 units out of 1000 em, holding a dot of 290. At
 // 24 px that is a 7 px bullet every 24, so a password reads as a row of
 // scattered dots rather than a hidden word.

@@ -753,6 +753,91 @@ decode_format_t decode_detect_format(const char *filepath) {
 	return found;
 }
 
+// Plain WAV and AIFF are played by audio.c's own reader, not by a decoder
+// here, so their length comes from the header: the frames in the sound data
+// over the rate. Bounded walks; a file that is not one gives -1.
+static uint32_t rd_le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t rd_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+static long pcm_file_seconds(const char *filepath) {
+	FILE *f = fopen(filepath, "rb");
+	if (!f) {
+		return -1;
+	}
+	uint8_t head[12];
+	long seconds = -1;
+	if (fread(head, 1, sizeof(head), f) != sizeof(head)) {
+		fclose(f);
+		return -1;
+	}
+	bool riff = memcmp(head, "RIFF", 4) == 0 && memcmp(head + 8, "WAVE", 4) == 0;
+	bool aiff = memcmp(head, "FORM", 4) == 0 && (memcmp(head + 8, "AIFF", 4) == 0 || memcmp(head + 8, "AIFC", 4) == 0);
+	uint32_t rate = 0, block = 0;
+	uint64_t data = 0, frames = 0;
+	for (int i = 0; (riff || aiff) && i < 64; i++) {
+		uint8_t ch[8];
+		if (fread(ch, 1, sizeof(ch), f) != sizeof(ch)) {
+			break;
+		}
+		uint32_t size = riff ? rd_le32(ch + 4) : rd_be32(ch + 4);
+		off_t body = ftello(f);
+		if (riff && memcmp(ch, "fmt ", 4) == 0 && size >= 16) {
+			uint8_t fmt[16];
+			if (fread(fmt, 1, sizeof(fmt), f) == sizeof(fmt)) {
+				rate = rd_le32(fmt + 4);
+				block = (uint32_t)(fmt[12] | fmt[13] << 8); // bytes per frame
+			}
+		} else if (riff && memcmp(ch, "data", 4) == 0) {
+			data = size;
+		} else if (aiff && memcmp(ch, "COMM", 4) == 0 && size >= 18) {
+			uint8_t comm[18];
+			if (fread(comm, 1, sizeof(comm), f) == sizeof(comm)) {
+				frames = rd_be32(comm + 2);
+				// The rate is an 80-bit extended float: sign and exponent, then
+				// a 64-bit mantissa with its integer bit showing.
+				int exponent = ((comm[8] & 0x7F) << 8 | comm[9]) - 16383 - 63;
+				uint64_t mantissa = (uint64_t)rd_be32(comm + 10) << 32 | rd_be32(comm + 14);
+				rate = exponent < 0 ? (uint32_t)(exponent > -64 ? mantissa >> -exponent : 0) : 0;
+			}
+		}
+		if ((rate && block && data) || (aiff && rate && frames)) {
+			break;
+		}
+		if (fseeko(f, body + (off_t)size + (size & 1), SEEK_SET) != 0) {
+			break;
+		}
+	}
+	fclose(f);
+	if (riff && rate && block && data) {
+		frames = data / block;
+	}
+	if (rate && frames) {
+		seconds = (long)((frames + rate / 2) / rate);
+	}
+	return seconds;
+}
+
+long decode_file_seconds(const char *filepath) {
+	decode_format_t format = decode_detect_format(filepath);
+	if (format == DECODE_FORMAT_UNKNOWN) {
+		return pcm_file_seconds(filepath);
+	}
+
+	decoder_t *dec = decoder_open_info(filepath, format);
+	if (!dec) {
+		return -1;
+	}
+
+	uint64_t frames = decoder_total_pcm_frames(dec);
+	int rate = decoder_sample_rate(dec);
+	decoder_close(dec);
+
+	if (frames == 0 || rate <= 0) {
+		return -1;
+	}
+	return (long)((frames + (uint64_t)rate / 2) / (uint64_t)rate);
+}
+
 // Feeds bytes to the decoder until a frame of PCM comes out.
 static bool adts_fill(decoder_t *dec) {
 	adts_state_t *s = dec->impl.adts;

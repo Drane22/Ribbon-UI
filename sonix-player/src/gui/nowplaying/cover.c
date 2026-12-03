@@ -66,17 +66,6 @@ static inline uint16_t rgb_to_rgb565(uint32_t r, uint32_t g, uint32_t b) {
 	return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
-// The same, rounded to the nearest 5- and 6-bit level instead of cut down to
-// the one below: round(v * 31 / 255) and round(v * 63 / 255), exact for every
-// input byte. Half the worst-case error of the cut, which on a flat grey is
-// the difference between grey and a faint tint.
-static inline uint16_t rgb_to_rgb565_rounded(uint32_t r, uint32_t g, uint32_t b) {
-	uint32_t r5 = (r * 249 + 1014) >> 11;
-	uint32_t g6 = (g * 253 + 505) >> 10;
-	uint32_t b5 = (b * 249 + 1014) >> 11;
-	return (uint16_t)((r5 << 11) | (g6 << 5) | b5);
-}
-
 static void raw_free(raw_image_t *img) {
 	if (!img)
 		return;
@@ -648,15 +637,36 @@ static bool pack_rgb565_dithered(const uint8_t *rgb, int w, int h, cover_image_t
 	return true;
 }
 
+// 8x8 Bayer thresholds, 0..63.
+static const uint8_t BAYER8[8][8] = {
+	{0, 32, 8, 40, 2, 34, 10, 42},	{48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38},
+	{60, 28, 52, 20, 62, 30, 54, 22}, {3, 35, 11, 43, 1, 33, 9, 41},	{51, 19, 59, 27, 49, 17, 57, 25},
+	{15, 47, 7, 39, 13, 45, 5, 37},	{63, 31, 55, 23, 61, 29, 53, 21},
+};
+
 // Packs an RGB888 buffer into the cover_image_t LVGL draws from. Takes
 // ownership of nothing: the source buffer is still the caller's to free.
+//
+// Sleeves are dithered on the way down to 5:6:5. Without it, skies, studio
+// backdrops and gradient artwork show as stripes on the 16-bit panel. The
+// dither is unbiased: averaged over its 8x8 tile, every channel lands on
+// v * 31 / 255 (or v * 63 / 255) exactly, so a flat grey stays grey.
 static bool pack_rgb565(const uint8_t *rgb, int w, int h, cover_image_t *out) {
 	uint16_t *buf = malloc((size_t)w * h * sizeof(uint16_t));
 	if (!buf)
 		return false;
 
-	for (int i = 0; i < w * h; i++) {
-		buf[i] = rgb_to_rgb565_rounded(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
+	for (int y = 0; y < h; y++) {
+		const uint8_t *bay = BAYER8[y & 7];
+		const uint8_t *px = rgb + (size_t)y * w * 3;
+		uint16_t *row = buf + (size_t)y * w;
+		for (int x = 0; x < w; x++, px += 3) {
+			uint32_t d = (2u * bay[x & 7] + 1u) * 512u;
+			uint32_t r5 = ((uint32_t)px[0] * 257u * 31u + d) >> 16;
+			uint32_t g6 = ((uint32_t)px[1] * 257u * 63u + d) >> 16;
+			uint32_t b5 = ((uint32_t)px[2] * 257u * 31u + d) >> 16;
+			row[x] = (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+		}
 	}
 
 	memset(out, 0, sizeof(*out));

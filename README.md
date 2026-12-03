@@ -3,36 +3,69 @@
 Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player). It uses LVGL for its touchscreen interface on the HiBy R1 and R3 Pro II. You can run the same interface in the Linux simulator with a folder of your own music.
 
 <p align="center">
-  <img src="previews/atelier/ribbon/startup.gif" width="240" alt="Start-up: a satin ribbon writes HiBy over a faint guide, then dissolves into Home">
+  <img src="previews/atelier/ribbon/startup.gif" width="300" alt="Start-up: a ribbon of colourful dots fills with the boot progress, the dot-matrix word RIBBON blinks in under it, then Home appears">
 </p>
 
-| | HiBy R1 · 480 × 800 | HiBy R3 Pro II · 480 × 720 |
-| --- | --- | --- |
-| Home | <img src="previews/atelier/ribbon/home-dark-r1.png" width="180" alt="R1 Home with the Midnight wallpaper and dark dock"> | <img src="previews/atelier/ribbon/home-light-r3pii.png" width="180" alt="R3 Pro II Home with the Porcelain wallpaper and light dock"> |
-| Now Playing | <img src="previews/atelier/ribbon/now-playing-r1.png" width="180" alt="Glass Harbour playing with a sunset sleeve and artwork-derived controls"> | <img src="previews/atelier/ribbon/now-playing-r3pii.png" width="180" alt="Porcelain Sleeve artwork with a fixed purple transport accent"> |
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/home-dark-r1.png" width="260" alt="R1 Home with the Midnight wallpaper and dark dock"><br><sub><b>Home · R1</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/now-playing-r1.png" width="260" alt="Glass Harbour playing over a dithered sunset-coloured background"><br><sub><b>Now Playing · R1</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/home-light-r3pii.png" width="260" alt="R3 Pro II Home with the Porcelain wallpaper and light dock"><br><sub><b>Home · R3 Pro II</b></sub></td>
+</tr>
+</table>
+
+## What's new in v1.4.3
+
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/now-playing-r1.png" width="260" alt="Now Playing with a smooth album-coloured background and glow behind the sleeve"><br><sub><b>Smooth adaptive background</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/lyrics-fullscreen-r1.png" width="260" alt="Full-screen lyrics on the same album-coloured background"><br><sub><b>Full-screen lyrics</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/library-tracks-r1.png" width="260" alt="All tracks list with each track's length"><br><sub><b>Track lengths in the library</b></sub></td>
+</tr>
+<tr>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/startup.gif" width="260" alt="Dotted start-up animation"><br><sub><b>Dotted start-up</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/listenbrainz-r1.png" width="260" alt="ListenBrainz settings page"><br><sub><b>ListenBrainz scrobbling</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/desk-clock-r1.png" width="260" alt="Desk clock on a smooth album-coloured background"><br><sub><b>Smoother desk clock and screensaver</b></sub></td>
+</tr>
+</table>
+
+- **Smoother backgrounds.** The adaptive Now Playing background is drawn and dithered by the player, so the 16-bit screen no longer shows it as lines. A soft glow of the album's colours sits behind the sleeve, and new colours fade in when the track changes. Full-screen lyrics, the screensaver and the desk clock use the same background, and the Control centre cards are now flat. Sleeves are dithered too, so skies and gradient artwork no longer show stripes.
+- **Dotted start-up.** A broad ribbon of dots in the Ribbon spectrum fills with the player's real start-up progress. The dot-matrix word RIBBON lights under it and the finished mark blinks twice before Home appears. The ʀɪʙʙᴏɴ ᴜɪ tag and the model name sit underneath. With reduced motion, it doesn't blink.
+- **From Sonix v1.3.3.** **ListenBrainz** scrobbling replaces Last.fm (Settings → Music → ListenBrainz, with your user token). Track lengths show in the library lists, WAV and AIFF included. An existing library fills them in on its next scan. This release adds **Norsk** and **Українська**, and titles in Hebrew now display. A firmware update now waits for the card to be ready. Settings → Developer options can boot a `sonix_player` from the card root.
+- **Open fonts.** Every bundled typeface is now under the SIL Open Font License: Inter, Noto Sans SC, JP, Arabic, Thai and Hebrew, Pretendard for Hangul, and Literata for e-books.
+- **Updates.** The update page now checks this fork's releases. Earlier Ribbon UI builds checked upstream Sonix.
 
 ## What's new in v1.4.0
 
-| | |
-| --- | --- |
-| <img src="previews/atelier/ribbon/ribbon-drop-r1.png" width="180" alt="Ribbon Drop: glossy jellies with faces in a ribbon-tied glass jar"> | **Ribbon Drop.** Slide the jelly along the ribbon rail and release it into the jar. Two jellies of the same flavour squish into the next one, from cherry up to the pearl. Jellies bounce, wobble when they land and push their neighbours aside when they merge. Quick merges chain into a multiplier and fill the Nudge meter under the jar. Tap the meter when it is full to shake a stuck stack loose. Play Classic or the Daily drop. |
-| <img src="previews/atelier/ribbon/relic-grid-r3pii.png" width="180" alt="Relic Grid: a 4 × 4 board of monster, shield, potion and treasure cards on the R3 Pro II"> | **Relic Grid.** A turn-based dungeon on a 4 × 4 board of cards. Tap an adjacent card or swipe to step onto monsters, weapons, shields, potions, gold, traps and shrines. A floor boss appears every 12 turns, and beating it lets you choose one of six stacking relics. Play Endless Descent or the Daily dungeon. |
-| <img src="previews/atelier/ribbon/games-hub-r1.png" width="180" alt="Games hub with Ribbon Drop and Relic Grid cards and medal pips"> | **Arcade.** A game you left mid-run opens on **Resume** and **New Game**, and its mode switch stays available. Tower Blast and Breakwater also save runs now. Flappy Bird shows its best score and medals in the Games hub. Flappy Bird and Gearboy pause when the screen turns off. Game sound effects keep the output open between taps, so the DAC no longer clicks on each effect. |
-| <img src="previews/atelier/ribbon/smart-mixes-r1.png" width="180" alt="Music → Playlists with the Smart Mixes section"> | **Smart Mixes.** Music → Playlists starts with four mixes built from your library: **Recently Added**, **Rediscover** for unplayed and seldom-played tracks, **Hi-Res & Lossless**, and **Instant Mix**, a varied shuffle weighted toward your favourites. Each one queues up to 30 tracks. Music → **Listening stats** shows your listening by month and year. |
-| <img src="previews/atelier/ribbon/control-centre-r3pii.png" width="180" alt="Control centre with the Bit-perfect tile switched on"> | **Sound.** The Control centre has a **Bit-perfect** tile. Add it from the Control centre settings. Turn on **Remember sound per output** in Settings → Music to keep Bit-perfect, EQ, PEQ, MSEB and Crossfeed separately for 3.5 mm, 4.4 mm, USB-C and Bluetooth. |
-| <img src="previews/atelier/ribbon/desk-clock-r1.png" width="180" alt="Desk clock while charging: time, charge level, artwork and transport"> | **Sleep and charging.** With **Gentle fade-out**, the sleep timer lowers the music over its last eight seconds without changing your volume. **Finish current track** lets the playing track end before the music stops. Turn on **Desk clock while charging** in Settings → Screen to wake to the time, charge level, artwork and playback controls while the player is on power. |
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/ribbon-drop-r1.png" width="260" alt="Ribbon Drop: glossy jellies with faces in a ribbon-tied glass jar"><br><sub><b>Ribbon Drop</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/relic-grid-r3pii.png" width="260" alt="Relic Grid: a 4 × 4 board of monster, shield and treasure cards on the R3 Pro II"><br><sub><b>Relic Grid</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/games-hub-r1.png" width="260" alt="Games hub with Ribbon Drop and Relic Grid cards"><br><sub><b>Games hub</b></sub></td>
+</tr>
+<tr>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/smart-mixes-r1.png" width="260" alt="Music → Playlists with the Smart Mixes section"><br><sub><b>Smart Mixes</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/control-centre-r3pii.png" width="260" alt="Control centre with playback, brightness and quick tiles on the R3 Pro II"><br><sub><b>Control centre</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/screensaver-r1.png" width="260" alt="Album screensaver with the clock and sleeve"><br><sub><b>Album screensaver</b></sub></td>
+</tr>
+</table>
 
-**Start-up.** While the player starts, a satin ribbon writes "HiBy" over a faint guide. The model name sits underneath. The writing follows the player's real start-up progress, so the boot logo no longer sits still for several seconds. The ribbon uses your theme and accent colour. Turn it off in Settings → Appearance → **Startup animation**.
+- **Ribbon Drop.** Slide the jelly along the ribbon rail and release it into the jar. Two jellies of the same flavour squish into the next one, from cherry up to the pearl. Quick merges chain into a multiplier and fill the Nudge meter under the jar. Tap the meter when it is full to shake a stuck stack loose. Play Classic or the Daily drop.
+- **Relic Grid.** A turn-based dungeon on a 4 × 4 board of cards. Tap an adjacent card or swipe to step onto monsters, weapons, shields, potions, gold, traps and shrines. A floor boss appears every 12 turns, and beating it lets you choose one of six stacking relics. Play Endless Descent or the Daily dungeon.
+- **Arcade.** A game you left mid-run opens on **Resume** and **New Game**. Tower Blast and Breakwater also save runs now. Flappy Bird and Gearboy pause when the screen turns off, and game sound effects no longer make the DAC click.
+- **Smart Mixes.** Music → Playlists starts with **Recently Added**, **Rediscover**, **Hi-Res & Lossless** and **Instant Mix**, each up to 30 tracks from your library. Music → **Listening stats** shows your listening by month and year.
+- **Sound.** Add the **Bit-perfect** tile from the Control centre settings. Turn on **Remember sound per output** in Settings → Music to keep Bit-perfect, EQ, PEQ, MSEB and Crossfeed separately for 3.5 mm, 4.4 mm, USB-C and Bluetooth.
+- **Sleep and charging.** **Gentle fade-out** lowers the music over the sleep timer's last eight seconds. **Finish current track** lets the playing track end first. **Desk clock while charging** (Settings → Screen) shows the time, charge level, artwork and playback controls while the player is on power.
 
 ## Using the player
 
-- **Appearance.** In Settings → Appearance, choose **Dark** for Midnight or **Light** for Porcelain. Choose Ice Blue, orange, yellow, green, purple or pink as the system accent. The boot logo follows both choices. Under **Now Playing accent**, choose **Adaptive** to take colours from the sleeve or **Fixed** to keep the selected accent across tracks.
-- **Now Playing.** Drag the sleeve sideways to peek at the neighbouring track. In Adaptive mode its colour appears along the entering edge. Release a short drag to return, or swipe farther to change tracks. The transport stays on a dark surface in either Home appearance. Tracks without artwork show the Ribbon record sleeve.
+- **Appearance.** In Settings → Appearance, choose **Dark** for Midnight or **Light** for Porcelain. Choose Ice Blue, orange, yellow, green, purple or pink as the system accent. The boot logo follows the theme. Under **Now Playing accent**, choose **Adaptive** to take colours from the sleeve or **Fixed** to keep the selected accent across tracks.
+- **Now Playing.** Drag the sleeve sideways to peek at the neighbouring track. In Adaptive mode its colours fade in behind it. Release a short drag to return, or swipe farther to change tracks. The transport stays on a dark surface in either Home appearance. Tracks without artwork show the Ribbon record sleeve.
 - **Playback, lyrics and queue.** Seek along the waveform or progress slider. Tap **Lyrics** to read along in the player or in full screen. A matching `.lrc` file supplies timed lyrics and a `.txt` file supplies plain text. Open the queue from the bottom of the player to see what comes next.
 - **Controls and wake.** Pull down from the status bar for brightness, playback and wireless controls. Enable the Album screensaver in Settings → Screen to see the sleeve and clock on wake. Swipe up to dismiss it. Tap the power button to toggle the display, hold it for five seconds to shut down, or use Settings → System to restart.
 - **Arcade.** Games include Ribbon Drop, Relic Grid, Ribbon Word, Tower Blast, Block Mosaic, 2048, Breakwater, Orbit, Prism, Flappy Bird and Gearboy. Ribbon Word resumes daily, practice and series games. Tap a letter to remove it from the current guess, or use Backspace to remove the last one.
 
-More previews show the [pull-down controls](previews/atelier/ribbon/controls-r1.png) and the [Album screensaver](previews/atelier/ribbon/screensaver-r1.png). For library organisation, audio formats, streaming, audiobooks and device-specific controls, see the [feature guide](FEATURES.md).
+More previews show the [pull-down controls](previews/atelier/ribbon/controls-r1.png), [lyrics in the player](previews/atelier/ribbon/lyrics-r1.png) and the [R3 Pro II Now Playing](previews/atelier/ribbon/now-playing-r3pii.png). For library organisation, audio formats, streaming, audiobooks and device-specific controls, see the [feature guide](FEATURES.md).
 
 ## Using a phone
 
@@ -44,7 +77,7 @@ More previews show the [pull-down controls](previews/atelier/ribbon/controls-r1.
 
 ## Install
 
-Download the file for your model from the [latest release](https://github.com/Drane22/sonix-atelier/releases/latest): `r1.upt` for the HiBy R1, `r3proii.upt` for the R3 Pro II. **Match the file to your exact model**, because recovery accepts a mismatched image. Charge above 30%, copy the file to the root of the microSD card and start the SD update from the device. On Ribbon UI or Sonix, use Settings → System → Update firmware → From SD card. Leave the player powered until it reports success and reboots. To restore stock firmware, use HiBy's original image for that model.
+Download the file for your model from the [latest release](https://github.com/Drane22/Ribbon-UI/releases/latest): `r1.upt` for the HiBy R1, `r3proii.upt` for the R3 Pro II. **Match the file to your exact model**, because recovery accepts a mismatched image. Charge above 30%, copy the file to the root of the microSD card and start the SD update from the device. On Ribbon UI or Sonix, use Settings → System → Update firmware → From SD card. Leave the player powered until it reports success and reboots. To restore stock firmware, use HiBy's original image for that model.
 
 ## Run the simulator
 
@@ -94,7 +127,7 @@ Radio pairing, DAC output, battery life and device frame timing require hardware
 | HiBy R3 Pro II | `sonix-packer/assets/R3PII/` | `r3proii_original.upt` (stock) or Sonix v1.3.1 `r3proii.upt` | `r3proii.upt` |
 
 1. Install the host dependencies above and the target build and packaging tools. On Debian or Ubuntu these include `wget texinfo bison flex autoconf automake libtool libtool-bin patch p7zip-full squashfs-tools genisoimage perl`.
-2. If using Tidal, Qobuz, Podcast Index or Last.fm, copy `sonix-player/streaming-keys.ini.example` to `sonix-player/streaming-keys.ini`, fill in your application keys, then run `python3 tools/seal_streamkeys.py seal` from `sonix-player/` before building. Keep the generated key for subsequent builds.
+2. If using Tidal, Qobuz or Podcast Index, copy `sonix-player/streaming-keys.ini.example` to `sonix-player/streaming-keys.ini`, fill in your application keys, then run `python3 tools/seal_streamkeys.py seal` from `sonix-player/` before building. Keep the generated key for subsequent builds.
 3. From the repository root, build the MIPS player and copy it and the launcher next to the packer. The first build bootstraps the toolchain (`sonix-player/rockboxdev/rockboxdev.sh`) and target libraries. The link checks compatibility with the device's glibc 2.22.
 
    ```sh

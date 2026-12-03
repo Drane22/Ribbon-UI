@@ -874,7 +874,8 @@ static bool turns_sideways(uint32_t cp) {
 }
 
 // Moved to the top right of the cell, in thousandths of an em, from where the
-// horizontal glyph sits. The offsets are Rodin's own vertical forms.
+// horizontal glyph sits. Measured on the earlier Japanese face (Rodin); the
+// Noto Sans JP vertical forms sit close to these but were not re-measured.
 static bool corner_shift(uint32_t cp, int *dx, int *dy) {
 	switch (cp) {
 	case 0x3001: // 、

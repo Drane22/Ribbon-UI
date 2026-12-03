@@ -341,6 +341,7 @@ test-nowplaying:
 	@mkdir -p build_host/tests
 	$(CC) -O2 -Wall -I. -Ilvgl -DLV_CONF_INCLUDE_SIMPLE=1 -ffunction-sections -fdata-sections \
 		tests/ambient_nowplaying_tests.c \
+		src/gui/nowplaying/ambient_field.c \
 		src/gui/nowplaying/ambient_palette.c \
 		src/gui/shell/theme.c \
 		src/system/library/lyrics.c \

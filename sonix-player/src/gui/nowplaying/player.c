@@ -25,6 +25,7 @@
 #include "src/gui/shell/popover.h"
 #include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/scrolltext.h"
+#include "src/gui/nowplaying/ambient_field.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
 #include "src/gui/shell/toast.h"
@@ -164,7 +165,23 @@ static lv_obj_t *more_btn_icon;
 static lv_obj_t *stage_container;
 static lv_obj_t *carousel_stage;
 static lv_obj_t *ambient_field;
-static ambient_wash_t wash_from, wash_target, wash_base, wash_drawn;
+static ambient_wash_t wash_target;
+
+// The backdrop is two dithered RGB565 pictures (see ambient_field.h). The
+// bottom layer shows the settled field; the top layer holds the next one and
+// fades in over it, so a track change costs one render, not one per frame.
+// Each layer appears in two views: behind the player, and behind full-screen
+// lyrics, which covers the player.
+enum { FIELD_VIEWS = 2 };
+static uint16_t *field_buf[2];
+static lv_image_dsc_t field_dsc[2];
+static int field_cur;							 // buffer the bottom layer shows
+static lv_obj_t *field_img[FIELD_VIEWS][2];		 // [view][0 bottom, 1 top]
+static ambient_field_spec_t field_shown;		 // what field_buf[field_cur] holds
+static ambient_field_spec_t field_next;			 // what field_buf[!field_cur] holds
+static bool field_shown_valid, field_next_valid;
+static bool field_fading;
+static int field_fade_tag;
 
 typedef struct {
 	lv_obj_t *frame;
@@ -394,6 +411,7 @@ static void update_format_label(const device_state_t *state);
 static void update_queue_and_shortcuts(void);
 static void apply_palette_to_widgets(void);
 static void recompute_palette(bool animate);
+static void field_sync(bool animate);
 static void carousel_sync_adjacent_requests(void);
 static void carousel_layout_slots(void);
 static void carousel_animate_from(int32_t start_offset);
@@ -520,17 +538,10 @@ static void apply_palette_to_widgets(void) {
 		return;
 	}
 
-	// Main screen & Mode B Full-screen share the same album-derived dark vertical gradient.
-	lv_obj_t *canvases[] = {player_screen, lyrics_state == LYRICS_VIEW_FULLSCREEN ? fullscreen_lyrics_box : NULL};
-	for (size_t i = 0; i < sizeof(canvases) / sizeof(canvases[0]); i++) {
-		if (!canvases[i]) {
-			continue;
-		}
-		lv_obj_set_style_bg_color(canvases[i], pal_cur.bg_top, 0);
-		lv_obj_set_style_bg_grad_color(canvases[i], pal_cur.bg_bottom, 0);
-		lv_obj_set_style_bg_grad_dir(canvases[i], LV_GRAD_DIR_VER, 0);
-		lv_obj_set_style_bg_opa(canvases[i], LV_OPA_COVER, 0);
-	}
+	// The backdrop itself is the dithered field; this solid fill only shows
+	// if its buffers could not be allocated.
+	lv_obj_set_style_bg_color(player_screen, pal_cur.bg_bottom, 0);
+	lv_obj_set_style_bg_opa(player_screen, LV_OPA_COVER, 0);
 
 	if (header_title_label) {
 		lv_obj_set_style_text_color(header_title_label, pal_cur.text_secondary, 0);
@@ -623,9 +634,7 @@ static void apply_palette_to_widgets(void) {
 
 	if (lyrics_state != LYRICS_VIEW_NONE) {
 		if (fullscreen_lyrics_box) {
-			lv_obj_set_style_bg_color(fullscreen_lyrics_box, pal_cur.bg_top, 0);
-			lv_obj_set_style_bg_grad_color(fullscreen_lyrics_box, pal_cur.bg_bottom, 0);
-			lv_obj_set_style_bg_grad_dir(fullscreen_lyrics_box, LV_GRAD_DIR_VER, 0);
+			lv_obj_set_style_bg_color(fullscreen_lyrics_box, pal_cur.bg_bottom, 0);
 			lv_obj_set_style_bg_opa(fullscreen_lyrics_box, LV_OPA_COVER, 0);
 		}
 		// Lyrics chrome
@@ -721,11 +730,13 @@ static void recompute_palette(bool animate) {
 		pal_cur = next_pal;
 		pal_target = next_pal;
 		apply_palette_to_widgets();
+		field_sync(false);
 		return;
 	}
 
 	pal_from = pal_cur;
 	pal_target = next_pal;
+	field_sync(true);
 	lv_anim_t a;
 	lv_anim_init(&a);
 	lv_anim_set_var(&a, &pal_anim_tag);
@@ -867,48 +878,208 @@ static void slot_clear_cover(carousel_slot_t *s) {
 	s->resolved_empty = false;
 }
 
-static void draw_carousel_wash(int32_t offset) {
-	if (!ambient_field || !adaptive_accent) return;
-	ambient_wash_t next = wash_base;
-	if (offset && motion_enabled()) {
-		// The entering edge changes first. The opposite edge follows more
-		// slowly, so even a short peek reveals where the new colour came from.
-		const carousel_slot_t *neighbour = &cslots[offset < 0 ? 2 : 0];
-		if (neighbour->has_cover) {
-			int mix = LV_MIN(255, abs(offset) * 255 / (screen_w / 3));
-			next.left = lv_color_mix(neighbour->wash.left, next.left, offset > 0 ? mix : mix / 3);
-			next.right = lv_color_mix(neighbour->wash.right, next.right, offset < 0 ? mix : mix / 3);
-		}
-	}
-	if (!lv_color_eq(next.left, wash_drawn.left)) lv_obj_set_style_bg_color(ambient_field, next.left, 0);
-	if (!lv_color_eq(next.right, wash_drawn.right)) lv_obj_set_style_bg_grad_color(ambient_field, next.right, 0);
-	wash_drawn = next;
+// ---------------------------------------------------------------------------
+// Backdrop field
+// ---------------------------------------------------------------------------
+
+static lv_color_t field_glow_of(ambient_wash_t w) {
+	// The glow behind the sleeve is the two edge colours averaged and lifted
+	// by about 40%, so the artwork sits in a pool of its own light.
+	lv_color_t m = lv_color_mix(w.left, w.right, 128);
+	int r = m.red * 7 / 5, g = m.green * 7 / 5, b = m.blue * 7 / 5;
+	return lv_color_make((uint8_t)LV_MIN(r, 255), (uint8_t)LV_MIN(g, 255), (uint8_t)LV_MIN(b, 255));
 }
 
-static void wash_anim_cb(void *unused, int32_t mix) {
-	(void)unused;
-	wash_base.left = lv_color_mix(wash_target.left, wash_from.left, mix);
-	wash_base.right = lv_color_mix(wash_target.right, wash_from.right, mix);
-	draw_carousel_wash(carousel_arriving ? 0 : carousel_offset_px);
+static uint32_t rgb_of(lv_color_t c) { return ((uint32_t)c.red << 16) | ((uint32_t)c.green << 8) | c.blue; }
+
+static void field_spec_for_wash(ambient_wash_t w, ambient_field_spec_t *s) {
+	memset(s, 0, sizeof(*s));
+	s->left = rgb_of(w.left);
+	s->right = rgb_of(w.right);
+	s->glow = rgb_of(field_glow_of(w));
+	s->glow_strength = 150;
+	s->glow_cx = screen_w / 2;
+	s->glow_cy = screen_h * 36 / 100;
+	s->glow_r = screen_w * 88 / 100;
+	s->floor = 0x0C0E1C;
+	s->fade_from = 170;
+	s->fade_to = 930;
+}
+
+static void field_spec_fixed(ambient_field_spec_t *s) {
+	memset(s, 0, sizeof(*s));
+	s->left = s->right = s->glow = rgb_of(pal_target.bg_top);
+	s->floor = rgb_of(pal_target.bg_bottom);
+	s->fade_from = 0;
+	s->fade_to = 1000;
+}
+
+static bool field_ensure_buffers(void) {
+	if (field_buf[0] && field_buf[1]) return true;
+	size_t bytes = (size_t)screen_w * (size_t)screen_h * sizeof(uint16_t);
+	for (int i = 0; i < 2; i++) {
+		if (!field_buf[i]) field_buf[i] = malloc(bytes);
+		if (!field_buf[i]) return false;
+		memset(&field_dsc[i], 0, sizeof(field_dsc[i]));
+		field_dsc[i].header.magic = LV_IMAGE_HEADER_MAGIC;
+		field_dsc[i].header.cf = LV_COLOR_FORMAT_RGB565;
+		field_dsc[i].header.w = (uint32_t)screen_w;
+		field_dsc[i].header.h = (uint32_t)screen_h;
+		field_dsc[i].header.stride = (uint32_t)screen_w * sizeof(uint16_t);
+		field_dsc[i].data = (const uint8_t *)field_buf[i];
+		field_dsc[i].data_size = (uint32_t)bytes;
+	}
+	return true;
+}
+
+static void field_render_into(int buf, const ambient_field_spec_t *spec) {
+	ambient_field_render(field_buf[buf], screen_w, screen_h, screen_w, spec);
+	lv_image_cache_drop(&field_dsc[buf]);
+}
+
+static void field_set_top_opa(lv_opa_t opa) {
+	for (int v = 0; v < FIELD_VIEWS; v++) {
+		lv_obj_t *top = field_img[v][1];
+		if (!top) continue;
+		lv_obj_set_style_image_opa(top, opa, 0);
+		lv_obj_set_hidden(top, opa == LV_OPA_TRANSP);
+	}
+}
+
+static void field_point_layers(void) {
+	for (int v = 0; v < FIELD_VIEWS; v++) {
+		if (field_img[v][0]) {
+			lv_image_set_src(field_img[v][0], &field_dsc[field_cur]);
+			lv_obj_invalidate(field_img[v][0]);
+		}
+		if (field_img[v][1]) {
+			lv_image_set_src(field_img[v][1], &field_dsc[!field_cur]);
+			lv_obj_invalidate(field_img[v][1]);
+		}
+	}
+}
+
+// The top picture has fully covered the bottom one: it becomes the bottom.
+static void field_settle(void) {
+	field_fading = false;
+	field_cur = !field_cur;
+	ambient_field_spec_t was = field_shown;
+	bool was_valid = field_shown_valid;
+	field_shown = field_next;
+	field_shown_valid = field_next_valid;
+	field_next = was;
+	field_next_valid = was_valid;
+	field_point_layers();
+	field_set_top_opa(LV_OPA_TRANSP);
+}
+
+static void field_fade_exec_cb(void *var, int32_t v) {
+	(void)var;
+	field_set_top_opa((lv_opa_t)v);
+}
+
+static void field_fade_ready_cb(lv_anim_t *a) {
+	(void)a;
+	field_settle();
+}
+
+static void field_finish_fade(void) {
+	if (!field_fading) return;
+	lv_anim_delete(&field_fade_tag, field_fade_exec_cb);
+	field_settle();
+}
+
+// Shows `spec`, fading it in over what is on screen when `animate`.
+static void field_show(const ambient_field_spec_t *spec, bool animate) {
+	if (!field_ensure_buffers()) return;
+	field_finish_fade();
+	if (field_shown_valid && !memcmp(spec, &field_shown, sizeof(*spec))) {
+		field_set_top_opa(LV_OPA_TRANSP); // drop any peek
+		return;
+	}
+	lv_opa_t from = LV_OPA_TRANSP;
+	if (field_next_valid && !memcmp(spec, &field_next, sizeof(*spec))) {
+		// A drag already rendered this field and shows part of it: carry on.
+		from = field_img[0][1] && !lv_obj_is_hidden(field_img[0][1])
+				   ? (lv_opa_t)lv_obj_get_style_image_opa(field_img[0][1], 0)
+				   : LV_OPA_TRANSP;
+	} else {
+		field_render_into(!field_cur, spec);
+		field_next = *spec;
+		field_next_valid = true;
+		field_point_layers();
+	}
+	if (!animate || !motion_enabled() || !field_shown_valid) {
+		field_settle();
+		return;
+	}
+	field_fading = true;
+	field_set_top_opa(from);
+	lv_anim_t a;
+	lv_anim_init(&a);
+	lv_anim_set_var(&a, &field_fade_tag);
+	lv_anim_set_exec_cb(&a, field_fade_exec_cb);
+	lv_anim_set_values(&a, from, LV_OPA_COVER);
+	lv_anim_set_duration(&a, PALETTE_TRANSITION_MS + 120);
+	lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+	lv_anim_set_ready_cb(&a, field_fade_ready_cb);
+	lv_anim_start(&a);
+}
+
+static void field_sync(bool animate) {
+	ambient_field_spec_t spec;
+	if (adaptive_accent) field_spec_for_wash(wash_target, &spec);
+	else field_spec_fixed(&spec);
+	field_show(&spec, animate);
+}
+
+// While the sleeve is dragged, the neighbour's field shows through in
+// proportion to the drag, so a short peek already hints at the next colour.
+static void draw_carousel_wash(int32_t offset) {
+	if (!ambient_field || field_fading || !field_shown_valid) return;
+	const carousel_slot_t *neighbour = offset ? &cslots[offset < 0 ? 2 : 0] : NULL;
+	if (!adaptive_accent || !neighbour || !neighbour->has_cover || !motion_enabled()) {
+		field_set_top_opa(LV_OPA_TRANSP);
+		return;
+	}
+	ambient_field_spec_t spec;
+	field_spec_for_wash(neighbour->wash, &spec);
+	if (!field_next_valid || memcmp(&spec, &field_next, sizeof(spec))) {
+		field_render_into(!field_cur, &spec);
+		field_next = spec;
+		field_next_valid = true;
+		field_point_layers();
+	}
+	int mix = LV_MIN(255, abs((int)offset) * 255 / (screen_w / 3));
+	field_set_top_opa((lv_opa_t)(mix * 3 / 5));
 }
 
 static void set_album_wash(ambient_wash_t target) {
-	if (lv_color_eq(target.left, wash_target.left) && lv_color_eq(target.right, wash_target.right)) return;
-	lv_anim_delete(ambient_field, wash_anim_cb);
-	wash_from = wash_drawn;
-	wash_target = target;
-	if (!adaptive_accent || !motion_enabled()) {
-		wash_anim_cb(NULL, 255);
+	if (lv_color_eq(target.left, wash_target.left) && lv_color_eq(target.right, wash_target.right) &&
+		field_shown_valid)
 		return;
+	wash_target = target;
+	if (adaptive_accent) field_sync(true);
+}
+
+static lv_obj_t *field_view_create(lv_obj_t *parent, int view) {
+	lv_obj_t *holder = lv_obj_create(parent);
+	style_clean_box(holder);
+	lv_obj_set_size(holder, screen_w, screen_h);
+	lv_obj_set_pos(holder, 0, 0);
+	lv_obj_set_clickable(holder, false);
+	for (int i = 0; i < 2; i++) {
+		lv_obj_t *img = lv_image_create(holder);
+		lv_obj_set_pos(img, 0, 0);
+		lv_obj_set_clickable(img, false);
+		field_img[view][i] = img;
 	}
-	lv_anim_t a;
-	lv_anim_init(&a);
-	lv_anim_set_var(&a, ambient_field);
-	lv_anim_set_exec_cb(&a, wash_anim_cb);
-	lv_anim_set_values(&a, 0, 255);
-	lv_anim_set_duration(&a, PALETTE_TRANSITION_MS);
-	lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-	lv_anim_start(&a);
+	lv_obj_set_hidden(field_img[view][1], true);
+	if (field_ensure_buffers()) {
+		lv_image_set_src(field_img[view][0], &field_dsc[field_cur]);
+		lv_image_set_src(field_img[view][1], &field_dsc[!field_cur]);
+	}
+	return holder;
 }
 
 static void slot_apply_geometry(carousel_slot_t *s, int max_box) {
@@ -4191,10 +4362,6 @@ bool player_cover_accent(void) { return adaptive_accent; }
 void player_cover_accent_set(bool on) {
 	if (on == adaptive_accent) return;
 	adaptive_accent = on;
-	if (ambient_field) {
-		lv_obj_set_hidden(ambient_field, !on);
-		draw_carousel_wash(0);
-	}
 	config_set_int("ambient", "accent_mode", on ? 1 : 0);
 	config_set_bool("screen", "cover_accent", on);
 	config_save();
@@ -4666,26 +4833,11 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_scrollable(player_screen, false);
 	lv_obj_set_hidden(player_screen, true);
 
-	// Two native gradients give the album colour room above the sleeve and
-	// taper to midnight beneath the controls. Neither surface handles input.
-	ambient_field = lv_obj_create(player_screen);
-	style_clean_box(ambient_field);
-	lv_obj_set_size(ambient_field, screen_w, screen_h);
-	lv_obj_set_style_bg_opa(ambient_field, LV_OPA_COVER, 0);
-	lv_obj_set_style_bg_grad_dir(ambient_field, LV_GRAD_DIR_HOR, 0);
-	lv_obj_set_hidden(ambient_field, !adaptive_accent);
-	wash_base = wash_target = ambient_cover_wash(NULL);
-	draw_carousel_wash(0);
-	lv_obj_t *shade = lv_obj_create(ambient_field);
-	style_clean_box(shade);
-	lv_obj_set_size(shade, lv_pct(100), lv_pct(100));
-	lv_obj_set_style_bg_color(shade, lv_color_hex(0x121427), 0);
-	lv_obj_set_style_bg_grad_color(shade, lv_color_hex(0x0C0E1C), 0);
-	lv_obj_set_style_bg_grad_dir(shade, LV_GRAD_DIR_VER, 0);
-	lv_obj_set_style_bg_main_opa(shade, LV_OPA_TRANSP, 0);
-	lv_obj_set_style_bg_main_stop(shade, 44, 0);
-	lv_obj_set_style_bg_grad_stop(shade, 232, 0);
-	lv_obj_set_style_bg_opa(shade, LV_OPA_COVER, 0);
+	// The album colour washes across the top, glows softly behind the
+	// sleeve and tapers to midnight beneath the controls. It is drawn by hand
+	// and dithered, because native gradients band on the 16-bit panel.
+	ambient_field = field_view_create(player_screen, 0);
+	wash_target = ambient_cover_wash(NULL);
 
 	// -----------------------------------------------------------------------
 	// 1. Minimal Navigation Header
@@ -5146,6 +5298,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_size(fullscreen_lyrics_box, screen_w, screen_h);
 	lv_obj_set_clickable(fullscreen_lyrics_box, true);
 	lv_obj_set_hidden(fullscreen_lyrics_box, true);
+	field_view_create(fullscreen_lyrics_box, 1);
 
 	fs_header_row = lv_obj_create(fullscreen_lyrics_box);
 	style_clean_box(fs_header_row);
@@ -5364,5 +5517,6 @@ void player_init(gui_config_t *cfg) {
 	update_fs_offset_labels();
 	relayout_screen_vertical();
 	apply_palette_to_widgets();
+	field_sync(false);
 	apply_playback_status(AUDIO_STATUS_STOPPED);
 }

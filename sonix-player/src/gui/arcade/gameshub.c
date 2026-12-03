@@ -150,6 +150,9 @@ static void refresh_best_badges(void) {
 		arcade_medal_t medal = arcade_medal_for_score(c->id, best, NULL);
 		for (int m = 0; m < 3; m++) {
 			if (!c->pips[m]) continue;
+			// Medals mean something once there is a score to earn them with;
+			// before that, three empty rings on every card are only noise.
+			lv_obj_set_hidden(c->pips[m], best <= 0);
 			arcade_medal_t tier = (arcade_medal_t)(m + 1);
 			bool lit = (int)medal >= (int)tier;
 			lv_color_t mc = arcade_medal_color(tier, pal->dark);
@@ -184,8 +187,7 @@ static void refresh_best_badges(void) {
 				lv_label_set_text(c->best_label, buf);
 				lv_obj_set_hidden(c->best_label, false);
 			} else {
-				lv_label_set_text(c->best_label, "—");
-				lv_obj_set_hidden(c->best_label, false);
+				lv_obj_set_hidden(c->best_label, true); // not played yet
 			}
 		}
 	}
