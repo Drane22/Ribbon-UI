@@ -1,7 +1,7 @@
 {
     "device-name": "HiBy R1",
     "dac-info": "Cirrus Logic CS43131",
-    "OS_version": "1.4.3",
+    "OS_version": "1.4.4",
     "build_version": "261120261333",
     "ota-repo": "Drane22/Ribbon-UI"
 }

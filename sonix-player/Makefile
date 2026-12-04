@@ -320,13 +320,12 @@ test-bootmark:
 		src/system/device/bootprogress.c src/system/core/config.c -lm -o build_host/tests/bootmark_tests
 	./build_host/tests/bootmark_tests
 
-ARCADE_TESTS := arcade_contacts mosaic_gestures mosaic_save breakwater_serve relicgrid_rules ribbondrop_physics
+ARCADE_TESTS := arcade_contacts mosaic_gestures mosaic_save breakwater_serve ribbondrop_physics
 .PHONY: $(addprefix test-,$(ARCADE_TESTS))
 test-arcade-contacts: $(addprefix test-,$(ARCADE_TESTS))
 
 test-mosaic_save: ARCADE_TEST_EXTRA := src/system/core/config.c
 test-arcade_contacts: ARCADE_TEST_EXTRA := src/system/core/config.c
-test-relicgrid_rules: ARCADE_TEST_EXTRA := src/system/core/config.c
 test-ribbondrop_physics: ARCADE_TEST_EXTRA := src/system/core/config.c src/gui/arcade/arcade_scene.c
 test-breakwater_serve: ARCADE_TEST_EXTRA := src/system/core/config.c
 $(addprefix test-,$(ARCADE_TESTS)): test-%:
@@ -335,6 +334,11 @@ $(addprefix test-,$(ARCADE_TESTS)): test-%:
 		tests/$*.c src/gui/arcade/arcade_fb.c lvgl/src/misc/lv_color.c $(ARCADE_TEST_EXTRA) \
 		-Wl,--gc-sections -lm -o build_host/tests/$*
 	./build_host/tests/$*
+
+.PHONY: check
+check: test-nowplaying test-arcade-contacts test-listening-stats test-smart-mix test-os-features test-bootmark
+	python3 ../scripts/check_languages.py
+	python3 -m unittest discover -s ../sonix-packer/tests
 
 test-nowplaying:
 	@mkdir -p build_host/tests

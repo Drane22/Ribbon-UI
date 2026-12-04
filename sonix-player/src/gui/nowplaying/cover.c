@@ -1211,7 +1211,7 @@ bool cover_blur_copy(const cover_image_t *src, cover_image_t *out) {
 	return cover_blur_fill(src, (int)src->dsc.header.w, (int)src->dsc.header.h, out);
 }
 
-bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image_t *out) {
+static bool cover_blur_fill_mode(const cover_image_t *src, int out_w, int out_h, bool light_wash, cover_image_t *out) {
 	if (!out) {
 		return false;
 	}
@@ -1264,7 +1264,7 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 	}
 
 	for (int i = 0; i < out_w * out_h * 3; i++) {
-		if (backdrop_light) {
+		if (light_wash) {
 			big[i] = (uint8_t)(255 - ((255 - big[i]) * BACKDROP_BRIGHTNESS_PCT) / 100);
 		} else {
 			big[i] = (uint8_t)((big[i] * BACKDROP_BRIGHTNESS_PCT) / 100);
@@ -1272,8 +1272,19 @@ bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image
 	}
 
 	bool ok = pack_rgb565_dithered(big, out_w, out_h, out);
+	if (ok) {
+		out->source_id = src->source_id;
+	}
 	free(big);
 	return ok;
+}
+
+bool cover_blur_fill(const cover_image_t *src, int out_w, int out_h, cover_image_t *out) {
+	return cover_blur_fill_mode(src, out_w, out_h, backdrop_light, out);
+}
+
+bool cover_blur_fill_dark(const cover_image_t *src, int out_w, int out_h, cover_image_t *out) {
+	return cover_blur_fill_mode(src, out_w, out_h, false, out);
 }
 
 // ---------------------------------------------------------------------------

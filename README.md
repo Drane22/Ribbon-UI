@@ -14,6 +14,14 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 </tr>
 </table>
 
+## What's new in v1.4.4
+
+- **Lockscreen.** The lockscreen and desk clock show a darkened, blurred copy of the playing album's artwork, in the dark and the light theme alike. Home's mini player gains a **Next** button.
+- **Battery life.** **Power saver** (Settings → Power) turns the status LED off while the screen is dark, parks unused Wi-Fi and Bluetooth after 20 seconds, and makes no new waveforms. With the screen off the player wakes less often and page timers pause, and DLNA and SonixLink no longer poll while they're switched off.
+- **Battery health.** The charge limit now goes down to 60% on the R3 Pro II, and the R1 adds a ~70% step next to ~80%. The lower settings suit a player that lives on the cable. The player now switches itself off at 3% instead of 1%, after a warning at 7%.
+- **Games.** Relic Grid and Orbit have been removed.
+- **Updates.** From v1.4.3 on, updates come from this repository. A player on an earlier Ribbon UI build checks upstream Sonix instead, so flash this release by hand once; after that, updates arrive over Wi-Fi.
+
 ## What's new in v1.4.3
 
 <table>
@@ -40,8 +48,8 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 <table>
 <tr>
 <td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/ribbon-drop-r1.png" width="260" alt="Ribbon Drop: glossy jellies with faces in a ribbon-tied glass jar"><br><sub><b>Ribbon Drop</b></sub></td>
-<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/relic-grid-r3pii.png" width="260" alt="Relic Grid: a 4 × 4 board of monster, shield and treasure cards on the R3 Pro II"><br><sub><b>Relic Grid</b></sub></td>
-<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/games-hub-r1.png" width="260" alt="Games hub with Ribbon Drop and Relic Grid cards"><br><sub><b>Games hub</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/games-hub-r1.png" width="260" alt="Games hub with Ribbon Word and arcade cards"><br><sub><b>Games hub</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/arcade-r1.png" width="260" alt="Arcade game running on the R1"><br><sub><b>Arcade</b></sub></td>
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/smart-mixes-r1.png" width="260" alt="Music → Playlists with the Smart Mixes section"><br><sub><b>Smart Mixes</b></sub></td>
@@ -51,7 +59,6 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 </table>
 
 - **Ribbon Drop.** Slide the jelly along the ribbon rail and release it into the jar. Two jellies of the same flavour squish into the next one, from cherry up to the pearl. Quick merges chain into a multiplier and fill the Nudge meter under the jar. Tap the meter when it is full to shake a stuck stack loose. Play Classic or the Daily drop.
-- **Relic Grid.** A turn-based dungeon on a 4 × 4 board of cards. Tap an adjacent card or swipe to step onto monsters, weapons, shields, potions, gold, traps and shrines. A floor boss appears every 12 turns, and beating it lets you choose one of six stacking relics. Play Endless Descent or the Daily dungeon.
 - **Arcade.** A game you left mid-run opens on **Resume** and **New Game**. Tower Blast and Breakwater also save runs now. Flappy Bird and Gearboy pause when the screen turns off, and game sound effects no longer make the DAC click.
 - **Smart Mixes.** Music → Playlists starts with **Recently Added**, **Rediscover**, **Hi-Res & Lossless** and **Instant Mix**, each up to 30 tracks from your library. Music → **Listening stats** shows your listening by month and year.
 - **Sound.** Add the **Bit-perfect** tile from the Control centre settings. Turn on **Remember sound per output** in Settings → Music to keep Bit-perfect, EQ, PEQ, MSEB and Crossfeed separately for 3.5 mm, 4.4 mm, USB-C and Bluetooth.
@@ -63,7 +70,7 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 - **Now Playing.** Drag the sleeve sideways to peek at the neighbouring track. In Adaptive mode its colours fade in behind it. Release a short drag to return, or swipe farther to change tracks. The transport stays on a dark surface in either Home appearance. Tracks without artwork show the Ribbon record sleeve.
 - **Playback, lyrics and queue.** Seek along the waveform or progress slider. Tap **Lyrics** to read along in the player or in full screen. A matching `.lrc` file supplies timed lyrics and a `.txt` file supplies plain text. Open the queue from the bottom of the player to see what comes next.
 - **Controls and wake.** Pull down from the status bar for brightness, playback and wireless controls. Enable the Album screensaver in Settings → Screen to see the sleeve and clock on wake. Swipe up to dismiss it. Tap the power button to toggle the display, hold it for five seconds to shut down, or use Settings → System to restart.
-- **Arcade.** Games include Ribbon Drop, Relic Grid, Ribbon Word, Tower Blast, Block Mosaic, 2048, Breakwater, Orbit, Prism, Flappy Bird and Gearboy. Ribbon Word resumes daily, practice and series games. Tap a letter to remove it from the current guess, or use Backspace to remove the last one.
+- **Arcade.** Games include Ribbon Drop, Ribbon Word, Tower Blast, Block Mosaic, 2048, Breakwater, Prism, Flappy Bird and Gearboy. Ribbon Word resumes daily, practice and series games. Tap a letter to remove it from the current guess, or use Backspace to remove the last one.
 
 More previews show the [pull-down controls](previews/atelier/ribbon/controls-r1.png), [lyrics in the player](previews/atelier/ribbon/lyrics-r1.png) and the [R3 Pro II Now Playing](previews/atelier/ribbon/now-playing-r3pii.png). For library organisation, audio formats, streaming, audiobooks and device-specific controls, see the [feature guide](FEATURES.md).
 
@@ -102,16 +109,15 @@ The launcher selects the **panel size**. Model-specific behaviour such as button
 ## Run the checks
 
 ```sh
-make -C sonix-player test-nowplaying test-arcade-contacts test-listening-stats \
-    test-smart-mix test-os-features test-bootmark
+make -C sonix-player check
 make -C sonix-player test-ribbon            # simulator screens on both panels, a few minutes
-python3 -m unittest discover -s sonix-packer/tests
 ```
 
 | Target | Covers |
 | --- | --- |
+| `check` | Fast C unit suites, language key/placeholder parity across all 28 `.ini` files, and firmware packer tests |
 | `test-nowplaying` | Palette contrast, lyrics timing, queue lookahead |
-| `test-arcade-contacts` | Arcade collisions and saved runs, including Ribbon Drop's physics and redraws and Relic Grid's rules |
+| `test-arcade-contacts` | Arcade collisions and saved runs, including Ribbon Drop's physics and redraws |
 | `test-listening-stats` · `test-smart-mix` | Listening stats and recaps, and the four Smart Mixes |
 | `test-os-features` | Sound per output, sleep timer countdown, fade and finish-track |
 | `test-bootmark` | The start-up mark against the boot logo, and the progress pacing |

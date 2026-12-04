@@ -8,11 +8,9 @@
 #include "src/gui/arcade/arcade_scene.h"
 #include "src/gui/arcade/arcade_shell.h"
 #include "src/gui/arcade/game_2048.h"
-#include "src/gui/arcade/game_orbit.h"
 #include "src/gui/arcade/game_prism.h"
 #include "src/gui/arcade/game_word.h"
 #include "src/gui/flappybird/flappybird.h"
-#include "src/gui/arcade/game_relicgrid.h"
 #include "src/gui/arcade/game_ribbondrop.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/gearboy/gearboypage.h"
@@ -40,12 +38,9 @@ static const arcade_card_t collection[] = {
 	 game_breakwater_open},
 	{"towerblast", "game_towerblast", "game_towerblast_desc", &icon_atelier_towerblast, 0x182230, 0xe5f0fc,
 	 game_towerblast_open},
-	{"orbit", "game_orbit", "game_orbit_desc", &icon_atelier_orbit, 0x152428, 0xe0f4f6, game_orbit_open},
 	{"prism", "game_prism", "game_prism_desc", &icon_atelier_prism, 0x201930, 0xeee8fc, game_prism_open},
 	{"ribbondrop", "game_ribbondrop", "game_ribbondrop_desc", &icon_atelier_ribbondrop, 0x1d2238, 0xe9ecfb,
 	 game_ribbondrop_open},
-	{"relicgrid", "game_relicgrid", "game_relicgrid_desc", &icon_atelier_relicgrid, 0x241a2e, 0xf1e9f8,
-	 game_relicgrid_open},
 };
 
 typedef struct {

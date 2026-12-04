@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "lvgl/lvgl.h"
+#include "lvgl/src/misc/cache/instance/lv_image_cache.h"
 
 #include "src/gui/arcade/gameshub.h"
 #include "src/gui/fonts/fonts.h"
@@ -63,11 +64,14 @@ static lv_obj_t *mini_title_label;
 static lv_obj_t *mini_artist_label;
 static lv_obj_t *mini_play_btn;
 static lv_obj_t *mini_play_icon;
+static lv_obj_t *mini_next_btn;
+static lv_obj_t *mini_next_icon;
 static lv_obj_t *mini_progress_bar;
 
 static lv_timer_t *mini_timer;
 
 static cover_image_t mini_cover;
+static uint64_t mini_cover_id;
 static bool mini_has_cover;
 static bool mini_cover_pending;
 static char mini_cover_path[512];
@@ -93,13 +97,62 @@ static void mini_clear_cover(void) {
 		lv_obj_set_hidden(mini_cover_fallback, false);
 	}
 	if (mini_has_cover) {
+		lv_image_cache_drop(&mini_cover.dsc);
 		cover_free(&mini_cover);
 		mini_has_cover = false;
 	}
+	mini_cover_id = 0;
+}
+
+static void mini_install_cover(const cover_image_t *next, uint64_t id) {
+	if (mini_cover_img) {
+		lv_image_set_src(mini_cover_img, NULL);
+	}
+	if (mini_has_cover) {
+		lv_image_cache_drop(&mini_cover.dsc);
+		cover_free(&mini_cover);
+		mini_has_cover = false;
+	}
+	mini_cover = *next;
+	mini_cover.dsc.data = mini_cover.pixels;
+	mini_cover_id = id ? id : next->source_id;
+	mini_has_cover = true;
+	lv_image_cache_drop(&mini_cover.dsc);
+	if (mini_cover_img) {
+		lv_image_set_src(mini_cover_img, &mini_cover.dsc);
+		lv_obj_set_hidden(mini_cover_img, false);
+	}
+	if (mini_cover_fallback) {
+		lv_obj_set_hidden(mini_cover_fallback, true);
+	}
+}
+
+static bool mini_try_player_cover(const char *art_path) {
+	if (!art_path || !art_path[0] || !player_cover_image(art_path)) {
+		return false;
+	}
+	const cover_image_t *entry = player_cover_entry(art_path);
+	if (entry && mini_has_cover && mini_cover_id != 0 && entry->source_id == mini_cover_id) {
+		return true;
+	}
+	cover_image_t copy = {0};
+	uint64_t id = 0;
+	if (!player_cover_copy(MINI_COVER_SIZE, &copy, &id)) {
+		return false;
+	}
+	if (mini_cover_pending) {
+		coverloader_release(COVERLOADER_MINIPLAYER);
+		mini_cover_pending = false;
+	}
+	mini_install_cover(&copy, id);
+	return true;
 }
 
 static void mini_poll_cover(void) {
 	if (!mini_cover_pending) {
+		return;
+	}
+	if (mini_cover_path[0] && mini_try_player_cover(mini_cover_path)) {
 		return;
 	}
 	cover_image_t next;
@@ -112,22 +165,7 @@ static void mini_poll_cover(void) {
 	if (!ok) {
 		return;
 	}
-	if (mini_cover_img) {
-		lv_image_set_src(mini_cover_img, NULL);
-	}
-	if (mini_has_cover) {
-		cover_free(&mini_cover);
-		mini_has_cover = false;
-	}
-	mini_cover = next;
-	mini_has_cover = true;
-	if (mini_cover_img) {
-		lv_image_set_src(mini_cover_img, &mini_cover.dsc);
-		lv_obj_set_hidden(mini_cover_img, false);
-	}
-	if (mini_cover_fallback) {
-		lv_obj_set_hidden(mini_cover_fallback, true);
-	}
+	mini_install_cover(&next, next.source_id);
 }
 
 static void mini_refresh_play_colors(bool has_media) {
@@ -144,6 +182,11 @@ static void mini_refresh_play_colors(bool has_media) {
 			lv_obj_set_style_image_recolor(mini_play_icon, pal->text_secondary, 0);
 		}
 		lv_obj_set_style_image_recolor_opa(mini_play_icon, LV_OPA_COVER, 0);
+	}
+	if (mini_next_btn && mini_next_icon) {
+		lv_obj_set_style_bg_color(mini_next_btn, pal->surface_pressed, 0);
+		lv_obj_set_style_image_recolor(mini_next_icon, pal->text_primary, 0);
+		lv_obj_set_style_image_recolor_opa(mini_next_icon, LV_OPA_COVER, 0);
 	}
 }
 
@@ -186,6 +229,9 @@ static void mini_refresh(void) {
 	lv_image_set_src(mini_play_icon, glyph);
 	lv_obj_set_hidden(mini_progress_bar, !has_media || state.live);
 	lv_obj_set_hidden(mini_status_label, !has_media);
+	if (mini_next_btn) {
+		lv_obj_set_hidden(mini_next_btn, !has_media || state.live);
+	}
 	if (connecting) {
 		lv_obj_add_state(mini_play_btn, LV_STATE_DISABLED);
 	} else {
@@ -215,12 +261,23 @@ static void mini_refresh(void) {
 		}
 	} else if (strcmp(art_path, mini_cover_path) != 0) {
 		snprintf(mini_cover_path, sizeof(mini_cover_path), "%s", art_path);
-		mini_clear_cover();
-		mini_cover_pending = true;
-		coverloader_request(COVERLOADER_MINIPLAYER, art_path, MINI_COVER_SIZE);
+		if (!mini_try_player_cover(art_path)) {
+			mini_clear_cover();
+			mini_cover_pending = true;
+			coverloader_request(COVERLOADER_MINIPLAYER, art_path, MINI_COVER_SIZE);
+		}
 	}
 
 	mini_poll_cover();
+	if (mini_timer) {
+		if ((mini_playing_now && !state.live) || mini_cover_pending) {
+			if (lv_screen_active() == main_menu_screen && power_screen_is_on()) {
+				lv_timer_resume(mini_timer);
+			}
+		} else {
+			lv_timer_pause(mini_timer);
+		}
+	}
 }
 
 static void mini_timer_cb(lv_timer_t *timer) {
@@ -275,6 +332,14 @@ static void mini_play_click_cb(lv_event_t *e) {
 	} else {
 		switch_screen(music_screen);
 	}
+}
+
+static void mini_next_click_cb(lv_event_t *e) {
+	(void)e;
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	player_screen_next();
 }
 
 static void main_menu_refresh_theme(void) {
@@ -476,6 +541,23 @@ void main_menu_init(gui_config_t *cfg) {
 	lv_image_set_src(mini_play_icon, &icon_play_small);
 	lv_obj_set_style_image_recolor_opa(mini_play_icon, LV_OPA_COVER, 0);
 	lv_obj_center(mini_play_icon);
+
+	mini_next_btn = lv_btn_create(mini_top);
+	lv_obj_set_size(mini_next_btn, 38, 38);
+	lv_obj_set_style_radius(mini_next_btn, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_style_bg_opa(mini_next_btn, LV_OPA_COVER, 0);
+	lv_obj_set_style_opa(mini_next_btn, LV_OPA_70, LV_STATE_PRESSED);
+	lv_obj_set_style_border_width(mini_next_btn, 0, 0);
+	lv_obj_set_style_shadow_width(mini_next_btn, 0, 0);
+	lv_obj_set_ext_click_area(mini_next_btn, 6);
+	lv_obj_set_event_bubble(mini_next_btn, false);
+	lv_obj_add_event_cb(mini_next_btn, mini_next_click_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_set_hidden(mini_next_btn, true);
+
+	mini_next_icon = lv_image_create(mini_next_btn);
+	lv_image_set_src(mini_next_icon, &icon_skip_forward);
+	lv_obj_set_style_image_recolor_opa(mini_next_icon, LV_OPA_COVER, 0);
+	lv_obj_center(mini_next_icon);
 
 	mini_progress_bar = lv_bar_create(mini_card);
 	lv_obj_set_size(mini_progress_bar, lv_pct(100), 4);

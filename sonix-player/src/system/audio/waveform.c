@@ -83,6 +83,8 @@ static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static pthread_t worker;
 static bool worker_running;
 static bool screen_on = true;
+static bool power_saver;
+static char deferred_path[1024];
 
 // What the interface last asked for, what the worker is doing, and the answer.
 static char wanted[1024];	 // the track on screen
@@ -644,11 +646,13 @@ static void *worker_main(void *arg) {
 		char path[sizeof(wanted)];
 
 		pthread_mutex_lock(&lock);
-		while (!wanted[0] || strcmp(wanted, have_path) == 0) {
+		while (!wanted[0] || strcmp(wanted, have_path) == 0 ||
+			   (power_saver && strcmp(wanted, deferred_path) == 0)) {
 			pthread_cond_wait(&wake, &lock);
 		}
 		snprintf(path, sizeof(path), "%s", wanted);
 		snprintf(computing, sizeof(computing), "%s", path);
+		bool saver_now = power_saver;
 		pthread_mutex_unlock(&lock);
 
 		// The file's identity, worked out once for the whole job: each call
@@ -663,6 +667,12 @@ static void *worker_main(void *arg) {
 			outcome = WAVE_BUILD_OK;
 			hot_store(key, bars);
 			fprintf(stderr, "waveform: '%s' was already worked out\n", path);
+		} else if (saver_now) {
+			pthread_mutex_lock(&lock);
+			computing[0] = '\0';
+			snprintf(deferred_path, sizeof(deferred_path), "%s", path);
+			pthread_mutex_unlock(&lock);
+			continue;
 		} else if (!wait_for_quiet(path)) {
 			outcome = WAVE_BUILD_CANCELLED;
 		} else {
@@ -776,7 +786,11 @@ bool waveform_pending(const char *path) {
 		return false;
 	}
 	pthread_mutex_lock(&lock);
-	bool busy = strcmp(computing, path) == 0 || (strcmp(wanted, path) == 0 && strcmp(have_path, path) != 0);
+	// A track the power saver set aside is not being worked on, and will not be
+	// until the saver is switched off.
+	bool deferred = power_saver && strcmp(deferred_path, path) == 0;
+	bool busy = strcmp(computing, path) == 0 ||
+				(strcmp(wanted, path) == 0 && strcmp(have_path, path) != 0 && !deferred);
 	pthread_mutex_unlock(&lock);
 	return busy;
 }
@@ -789,6 +803,17 @@ void waveform_set_screen_on(bool on) {
 	bool woken = on && !screen_on;
 	screen_on = on;
 	if (woken) {
+		pthread_cond_signal(&wake);
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+void waveform_set_power_saver(bool enabled) {
+	pthread_mutex_lock(&lock);
+	bool wake_now = !enabled && power_saver;
+	power_saver = enabled;
+	if (wake_now) {
+		deferred_path[0] = '\0';
 		pthread_cond_signal(&wake);
 	}
 	pthread_mutex_unlock(&lock);

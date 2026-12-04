@@ -11,6 +11,7 @@
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/settings/musicsettings.h"
+#include "src/gui/settings/screensaver.h"
 #include "src/gui/audio/peqpage.h"
 #include "src/gui/library/audiobooks.h"
 #include "src/gui/nowplaying/player.h"
@@ -698,7 +699,7 @@ bool quickpanel_blocked(void) {
 	// thttpd takes a moment and the answer about the process is cached on top of
 	// that, so asking the process left the control centre refusing to open for
 	// seconds after the page said the transfer was off.
-	return usbdac_is_active() || wifitransfer_get_enabled() || btreceiver_is_active();
+	return screensaver_is_visible() || usbdac_is_active() || wifitransfer_get_enabled() || btreceiver_is_active();
 }
 
 void quickpanel_open(void) {
@@ -1759,6 +1760,7 @@ static void sonixlink_clicked_cb(lv_event_t *e) {
 	}
 
 	sonixlink_set_enabled(want);
+	sonixlink_page_wake();
 	toggled();
 }
 
@@ -1848,6 +1850,7 @@ static void dlna_clicked_cb(lv_event_t *e) {
 	}
 
 	dlna_set_enabled(want);
+	dlna_page_wake();
 	toggled();
 }
 

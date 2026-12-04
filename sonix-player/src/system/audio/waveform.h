@@ -73,4 +73,10 @@ bool waveform_pending(const char *path);
 // All this does is record the state and nudge the worker on the way back.
 void waveform_set_screen_on(bool on);
 
+// Power saver: a shape already in waveform.dat is still served, but no new one
+// is worked out -- that is a full decode of the file alongside playback. A track
+// without one shows the plain progress slider. Switching the saver off works
+// out the shape of the track on screen straight away.
+void waveform_set_power_saver(bool enabled);
+
 #endif // WAVEFORM_H

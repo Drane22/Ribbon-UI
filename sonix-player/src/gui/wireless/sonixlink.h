@@ -13,5 +13,6 @@
 extern lv_obj_t *sonixlink_screen;
 
 void sonixlink_page_init(gui_config_t *cfg);
+void sonixlink_page_wake(void);
 
 #endif /* GUI_SONIXLINK_H */

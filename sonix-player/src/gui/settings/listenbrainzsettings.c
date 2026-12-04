@@ -119,9 +119,21 @@ static void account_cb(lv_event_t *e) {
 	open_login();
 }
 
+static lv_timer_t *tick_timer;
+
 static void loaded_cb(lv_event_t *e) {
 	(void)e;
 	refresh();
+	if (tick_timer) {
+		lv_timer_resume(tick_timer);
+	}
+}
+
+static void unloaded_cb(lv_event_t *e) {
+	(void)e;
+	if (tick_timer && !waiting_for_login) {
+		lv_timer_pause(tick_timer);
+	}
 }
 
 static void build_page(gui_config_t *cfg) {
@@ -148,6 +160,7 @@ static void build_page(gui_config_t *cfg) {
 	lv_label_set_text(note_label, tr("listenbrainz_note"));
 
 	lv_obj_add_event_cb(page_screen, loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+	lv_obj_add_event_cb(page_screen, unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);
 	switcher_attach_back_gesture(page_screen);
 }
 
@@ -185,6 +198,9 @@ static void login_accept_cb(lv_event_t *e) {
 		return;
 	}
 	waiting_for_login = true;
+	if (tick_timer) {
+		lv_timer_resume(tick_timer);
+	}
 	toast_busy("lastfm_state_signing_in");
 }
 
@@ -252,15 +268,17 @@ static void login_finished(const listenbrainz_status_t *st) {
 }
 
 static void tick_cb(lv_timer_t *t) {
-	(void)t;
 	listenbrainz_status_t st;
 	listenbrainz_get_status(&st);
 	if (st.login_serial != seen_login_serial) {
 		seen_login_serial = st.login_serial;
 		login_finished(&st);
 	}
-	if (lv_screen_active() == page_screen)
+	if (lv_screen_active() == page_screen) {
 		refresh();
+	} else if (!waiting_for_login) {
+		lv_timer_pause(t);
+	}
 }
 
 void listenbrainzsettings_init(gui_config_t *cfg) {
@@ -272,5 +290,6 @@ void listenbrainzsettings_init(gui_config_t *cfg) {
 	seen_login_serial = st.login_serial;
 	refresh();
 
-	lv_timer_create(tick_cb, TICK_MS, NULL);
+	tick_timer = lv_timer_create(tick_cb, TICK_MS, NULL);
+	lv_timer_pause(tick_timer);
 }

@@ -2,6 +2,8 @@
 
 #include <stdlib.h>
 
+#include "src/system/device/power.h"
+
 typedef struct {
 	lv_timer_t *timer;
 	lv_obj_t *screen_a;
@@ -41,4 +43,5 @@ void pagetimer_bind(lv_timer_t *timer, lv_obj_t *screen_a, lv_obj_t *screen_b) {
 		lv_obj_add_event_cb(screen_b, screen_cb, LV_EVENT_SCREEN_UNLOADED, pt);
 	}
 	follow(pt);
+	power_pause_in_standby(timer);
 }

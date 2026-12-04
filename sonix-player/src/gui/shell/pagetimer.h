@@ -13,6 +13,11 @@
 // of its screens is loaded and started again when one is, so its first pass
 // comes straight after the page appears.
 //
+// It is also paused while the screen is dark (power_pause_in_standby). A page
+// whose poll does more than paint -- the Bluetooth receiver's starts the mode
+// when a phone connects -- registers again with power_slow_in_standby() after
+// binding; the later registration wins.
+//
 // `screen_b` is for a timer shared by two pages, and may be NULL. The screens
 // live as long as the timer.
 void pagetimer_bind(lv_timer_t *timer, lv_obj_t *screen_a, lv_obj_t *screen_b);

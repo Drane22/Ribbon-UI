@@ -140,20 +140,26 @@ static void apply_command(const dlna_command_t *cmd) {
 
 static lv_timer_t *pump_timer;
 
-// Puts the pump back at the rate the current state calls for.
 static void pump_pace(void) {
-	if (pump_timer) {
-		lv_timer_set_period(pump_timer, dlna_get_enabled() ? PUMP_MS : PUMP_IDLE_MS);
+	if (!pump_timer) {
+		return;
+	}
+	if (dlna_get_enabled()) {
+		lv_timer_set_period(pump_timer, PUMP_MS);
+		lv_timer_resume(pump_timer);
+	} else {
+		lv_timer_pause(pump_timer);
 	}
 }
 
+void dlna_page_wake(void) { pump_pace(); }
+
 static void pump_cb(lv_timer_t *timer) {
-	// Eight wakeups a second for a service that is off is a cost paid all night
-	// in standby. While it is on the rate is unchanged.
-	lv_timer_set_period(timer, dlna_get_enabled() ? PUMP_MS : PUMP_IDLE_MS);
 	if (!dlna_get_enabled()) {
+		lv_timer_pause(timer);
 		return;
 	}
+	lv_timer_set_period(timer, PUMP_MS);
 
 	dlna_command_t cmd;
 	while (dlna_take_command(&cmd)) {

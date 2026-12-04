@@ -1227,6 +1227,7 @@ static void install_signal_guards(void) {
 // The longest the main loop will ever sleep between passes of
 // lv_timer_handler(). See the loop itself for why this cap exists.
 #define MAIN_LOOP_MAX_SLEEP_MS 250
+#define MAIN_LOOP_STANDBY_SLEEP_MS 1000
 
 // ---------------------------------------------------------------------------
 // Kinetic scroll tuning.
@@ -2760,8 +2761,10 @@ int main(int argc, char **argv) {
 		ui_heartbeat++;
 		uint32_t time_till_next = lv_timer_handler();
 		power_keep_animations_paused();
-		if (time_till_next > MAIN_LOOP_MAX_SLEEP_MS) {
-			time_till_next = MAIN_LOOP_MAX_SLEEP_MS; // also catches LV_NO_TIMER_READY
+		uint32_t max_sleep =
+			(power_screen_is_on() || gui_post_wake_fd() < 0) ? MAIN_LOOP_MAX_SLEEP_MS : MAIN_LOOP_STANDBY_SLEEP_MS;
+		if (time_till_next > max_sleep) {
+			time_till_next = max_sleep; // also catches LV_NO_TIMER_READY
 		}
 
 		struct pollfd wake = {.fd = gui_post_wake_fd(), .events = POLLIN};

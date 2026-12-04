@@ -43,3 +43,4 @@ sonix-packer/sonix_launch
 .sim-data/
 sonix-player/usr/
 sonix-player/tmp/
+sonix-player/web/build/

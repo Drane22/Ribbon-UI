@@ -185,17 +185,18 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **Dark and light theme**, accent colours, and a **dynamic tint** that colours the whole interface with the accent.
 - **Text size** normal or large, **rounded corners**, battery percentage, and clock on the left, in the centre, on the right or hidden.
 - **Brightness** down to 1%, **screen-off time**, **double tap to wake**, and **rotate the screen** by 180°.
-- **Screensaver** - shows the cover of what is playing, or pictures from the `Screensaver` folder.
+- **Screensaver** - shows the cover of what is playing over a blurred album backdrop, or pictures from the `Screensaver` folder.
   > Pictures must be JPEG (not progressive), portrait, and no larger than 480x720 on the R3 Pro II or 480x800 on the R1.
 - **Boot logo** - the default one follows your theme and accent colour, or pick your own picture.
   > Put JPEG or PNG pictures in the `Bootlogo` folder. They are cropped to fill the screen.
 
 ## Power and battery
 
+- **Power saver** - turns off the status LED while the screen is off (including during playback), parks unused Wi-Fi and Bluetooth sooner, and skips uncached background waveform decoding.
 - **Standby** after the time you choose, and **auto power-off** when nothing is playing.
 - **Battery screen when off** - plug in the charger with the player off and you see the battery level. Press the power button to see it again, hold it to start the player.
-- **Charge limit** - stop charging before 100% to make the battery last longer: at 80% on the R1, or anywhere from 80% to 100% on the R3 Pro II. On the R1 you can also limit the charging current to 500 mA.
-- **Low battery** - a warning at 5%, and at 1% the player turns itself off with a 10 second countdown, also in standby.
+- **Charge limit** - stop charging before 100% to make the battery last longer: at about 80% or about 70% on the R1, or anywhere from 60% to 100% on the R3 Pro II (the lower settings suit a player that lives on the cable). On the R1 you can also limit the charging current to 500 mA.
+- **Low battery** - a warning at 7%, and at 3% the player turns itself off with a 10 second countdown, also in standby, so the cell is never run completely flat.
 - **LED** - on or off, and off in standby.
 - **Physical power button** - hold for 5 seconds to shut down. Use Settings → System → Restart to reboot.
 

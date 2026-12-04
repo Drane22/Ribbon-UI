@@ -240,6 +240,63 @@ class RibbonAppearanceTest(unittest.TestCase):
                 self.assertEqual(log.count("play requested '" + tracks[2] + "'"), 1)
                 self.assertNotIn("play requested '" + tracks[0] + "'", log)
 
+    def test_lockscreen_blurred_album_flick_and_mini_skip(self):
+        for height in (800, 720):
+            with self.subTest(height=height), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "config.ini").write_text(
+                    "[ui]\nlanguage = English\nstartup_animation = 0\ndark_theme = 0\n"
+                    "[clock]\nconfigured = 1\n[screen]\nscreensaver = 1\n"
+                )
+                tracks = []
+                for idx in (1, 2):
+                    album = root / "sd" / f"Album{idx}"
+                    album.mkdir(parents=True)
+                    art = Image.new("RGB", (320, 320), (240, 50, 30))
+                    art.paste((20, 180, 250), (0, 160, 320, 320))
+                    art.save(album / "cover.jpg")
+                    track = album / f"track{idx}.wav"
+                    with wave.open(str(track), "wb") as audio:
+                        audio.setparams((1, 2, 8000, 0, "NONE", ""))
+                        audio.writeframes(bytes(2 * 8000 * 90))
+                    tracks.append(str(track))
+
+                log = self.run_ui(root, height, [
+                    "play_queue 0 " + "|".join(tracks),
+                    "wait 650",
+                    "sheet_close",
+                    "wait 300",
+                    f"shot {root}/home_before.png",
+                    # Tap Home mini-player's new Next button to advance without opening sheet
+                    "tap 427 122",
+                    "wait 500",
+                    # Lock and wake into the blurred-album lockscreen under Light theme
+                    "key p",
+                    "wait 500",
+                    "key p",
+                    "wait 450",
+                    f"shot {root}/lock_blur.png",
+                    # Short, fast upward flick (90 px < height/5) must dismiss lockscreen
+                    "drag_swipe 240 600 240 510 3",
+                    "wait 350",
+                    f"shot {root}/after_flick.png",
+                ])
+                self.assertIn("play requested '" + tracks[1] + "'", log)
+                with Image.open(root / "lock_blur.png") as img:
+                    # Blurred album backdrop preserves top-warm / bottom-cool spatial colours
+                    # and stays darkened even when Home uses Porcelain light theme.
+                    top_bg = img.getpixel((24, 150))[:3]
+                    bot_bg = img.getpixel((24, height - 150))[:3]
+                    self.assertGreater(top_bg[0], top_bg[2] + 30, f"top_bg={top_bg}")
+                    self.assertLess(top_bg[0], 160, f"top_bg={top_bg}")
+                    self.assertGreater(bot_bg[2], bot_bg[0] + 30, f"bot_bg={bot_bg}")
+                    self.assertLess(bot_bg[2], 160, f"bot_bg={bot_bg}")
+                    # Crisp rounded sleeve in the centre keeps both halves vivid.
+                    self.assertGreater(img.getpixel((240, height // 2 - 60))[0], 190)
+                    self.assertGreater(img.getpixel((240, height // 2 + 60))[2], 190)
+                # Fast upward flick returned to Porcelain light Home screen.
+                self.check_wallpaper(root / "after_flick.png", height, False)
+
     def _recap_segment_active(self, pixel, dark):
         r, g, b = pixel[:3]
         if dark:

@@ -15,6 +15,7 @@
 #include "src/system/bluetooth/bluetooth.h"
 #include "src/system/bluetooth/btreceiver.h"
 #include "src/system/core/lang.h"
+#include "src/system/device/power.h"
 
 lv_obj_t *btreceiverpage_screen;
 
@@ -345,4 +346,9 @@ void btreceiverpage_init(gui_config_t *cfg) {
 
 	poll_timer = lv_timer_create(poll_cb, POLL_MS, NULL);
 	pagetimer_bind(poll_timer, btreceiverpage_screen, NULL);
+	// Slowed rather than stopped with the screen dark: this poll is also what
+	// starts the receiver when a phone connects, and the page is typically left
+	// open, screen off, waiting for exactly that. Overrides the pause
+	// pagetimer_bind() asked for (the last registration wins).
+	power_slow_in_standby(poll_timer, 2000);
 }

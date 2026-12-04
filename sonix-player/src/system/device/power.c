@@ -59,6 +59,16 @@
 // How often the power state machine polls. Kept short so a power-button press
 // feels responsive; the work done per tick is trivial.
 #define POWER_TICK_MS 250
+// With the screen dark nothing waits on a quick answer except the power key,
+// which is posted straight to the UI thread (power_notify_power_button) rather
+// than waiting for a tick, so the poll slows to a second.
+#define POWER_STANDBY_TICK_MS 1000
+
+// The period the tick is running at right now. The "a key was just pressed"
+// windows below are counted in ticks, not in a fixed number of milliseconds: a
+// window shorter than the gap between two ticks would miss presses that fall
+// in the gap, and a paused player could then suspend under the user's fingers.
+static uint32_t g_tick_ms = POWER_TICK_MS;
 
 // How long ago a marker was stamped, from the tick the caller is working with.
 //
@@ -399,8 +409,10 @@ void power_charging_release(void) {
 }
 
 void power_set_charge_limit(int percent) {
-	if (percent < 80) {
-		percent = 80;
+	// 60 is the lowest the Power page offers; the open mp2731.ko itself takes
+	// anything from 50 to 100 and refuses the rest.
+	if (percent < 60) {
+		percent = 60;
 	}
 	if (percent > 100) {
 		percent = 100;
@@ -687,7 +699,7 @@ static bool bluetooth_in_use(void) {
 // shutdown timer is for.
 static bool player_is_busy(bool playing, uint32_t input_idle) {
 	return playing ||							   // a track or a station
-		   input_idle < POWER_TICK_MS * 4 ||	   // a key just pressed
+		   input_idle < g_tick_ms * 4 ||		   // a key just pressed
 		   usbdac_is_active() ||				   // a computer feeding the DAC
 		   usb_storage_active() ||				   // the card exported over USB
 		   gearboy_running() ||					   // the emulator
@@ -737,6 +749,10 @@ static bool wifi_wanted(void) {
 // so that a pause somebody is about to undo does not cost a reassociation.
 static uint32_t g_wifi_idle_since;
 static uint32_t g_bt_idle_since;
+static bool g_power_saver;
+
+void power_set_power_saver(bool enabled) { g_power_saver = enabled; }
+bool power_saver_enabled(void) { return g_power_saver; }
 
 static void park_radios_if_idle(uint32_t now) {
 	// Held at now for as long as there is a reason to keep them, so `since`
@@ -751,18 +767,20 @@ static void park_radios_if_idle(uint32_t now) {
 		return;
 	}
 
+	uint32_t park_wait_ms = g_power_saver ? LV_MIN(g_radio_park_after_ms, 20000u) : g_radio_park_after_ms;
+
 	// One radio per pass. Switching a radio off is a job posted to its worker,
 	// and the flag this file reads flips before that job has run -- so parking
 	// both in the same tick means writing to the SDIO chip while its neighbour's
 	// teardown is still in flight, which wedges the suspend path. The next pass
-	// is 250 ms away; the second radio can wait for it.
-	if (!g_bt_parked && bluetooth_get_enabled() && since(g_bt_idle_since, now) >= g_radio_park_after_ms) {
+	// is one tick away; the second radio can wait for it.
+	if (!g_bt_parked && bluetooth_get_enabled() && since(g_bt_idle_since, now) >= park_wait_ms) {
 		fprintf(stderr, "power: parking Bluetooth after %u ms unused\n", since(g_bt_idle_since, now));
 		park_bluetooth_now();
 		return;
 	}
 
-	if (g_wifi_parked || !wifi_get_enabled() || since(g_wifi_idle_since, now) < g_radio_park_after_ms) {
+	if (g_wifi_parked || !wifi_get_enabled() || since(g_wifi_idle_since, now) < park_wait_ms) {
 		return;
 	}
 
@@ -905,7 +923,7 @@ static void mem_skip(const char *why) {
 // leaves the device restarting itself into an empty battery, so on battery
 // power the sleep is also broken now and then, more often the lower the level:
 // awake for a short while with the screen dark, lowbattery.c reads the level
-// and switches the player off at 1 %, and otherwise the device goes back to
+// and switches the player off at 3 %, and otherwise the device goes back to
 // sleep. Whichever of the two moments comes first is the one programmed.
 // ---------------------------------------------------------------------------
 #define RTC_WAKEALARM_PATH "/sys/class/rtc/rtc0/wakealarm"
@@ -1391,7 +1409,7 @@ static void suspend_if_idle(uint32_t now, bool playing) {
 // A page registers its timer here once and then forgets about it; power.c
 // never looks at what the timer does.
 // ---------------------------------------------------------------------------
-#define STANDBY_TIMERS_MAX 16
+#define STANDBY_TIMERS_MAX 64
 static lv_timer_t *g_standby_timers[STANDBY_TIMERS_MAX];
 // 0 = paused outright while the panel is dark. Anything else = kept running,
 // at that period instead of its own. A timer that only paints can be stopped;
@@ -1549,6 +1567,10 @@ void power_screen_off(void) {
 	}
 
 	led_set_standby(true); // the LED standby option keys off this
+	g_tick_ms = POWER_STANDBY_TICK_MS;
+	if (g_power_timer) {
+		lv_timer_set_period(g_power_timer, g_tick_ms);
+	}
 
 	// The screen going dark is the natural moment to write the time down: a
 	// battery pulled out while the device sits in standby then costs a few
@@ -1686,6 +1708,11 @@ void power_screen_on(void) {
 	lv_display_trigger_activity(g_disp);
 
 	led_set_standby(false);
+	g_tick_ms = POWER_TICK_MS;
+	if (g_power_timer) {
+		lv_timer_set_period(g_power_timer, g_tick_ms);
+		lv_timer_ready(g_power_timer);
+	}
 
 	fprintf(stderr, "power: screen on (brightness=%ld)\n", g_cfg.brightness);
 }
@@ -1767,7 +1794,7 @@ static void power_timer_cb(lv_timer_t *timer) {
 	// cannot fall in the middle of a track change.
 	bool usb_now = usb_vbus_present();
 	bool usb_changed = g_usb_present_known && usb_now != g_usb_present_last;
-	if (playing || input_idle < POWER_TICK_MS * 2 || usb_changed) {
+	if (playing || input_idle < g_tick_ms * 2 || usb_changed) {
 		g_mem_active_ms = now;
 	}
 	g_usb_present_last = usb_now;

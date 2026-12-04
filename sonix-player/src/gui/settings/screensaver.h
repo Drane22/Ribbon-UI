@@ -68,5 +68,6 @@ bool screensaver_prepare(void);
 void screensaver_release_artwork(void);
 void screensaver_hide(void);
 bool screensaver_is_visible(void);
+void screensaver_keep_in_front(void);
 
 #endif /* SCREENSAVER_H */

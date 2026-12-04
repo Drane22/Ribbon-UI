@@ -163,6 +163,7 @@ void player_restore_list(const char *const *list, int count, int start_index, bo
 // Borrowed sleeve for the current track. NULL while loading or when absent.
 // Release references before the player replaces its decoded image.
 const lv_image_dsc_t *player_cover_image(const char *path);
+const cover_image_t *player_cover_entry(const char *path);
 
 // Registers a callback run immediately before that artwork is freed, so
 // whoever borrowed it can drop its references first. One at a time; NULL

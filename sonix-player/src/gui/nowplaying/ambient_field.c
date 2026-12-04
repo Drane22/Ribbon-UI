@@ -12,6 +12,8 @@ static const uint8_t bayer8[8][8] = {
 };
 
 #define GLOW_LUT 1024
+#define STACK_MAX_W 512
+#define STACK_MAX_H 1024
 
 // Smoothstep of t (0..65536) scaled to 0..256.
 static int smooth256(int64_t t) {
@@ -40,14 +42,25 @@ void ambient_field_render(uint16_t *dst, int w, int h, int stride_px, const ambi
 	split16(s->floor, F);
 
 	// Per-column wash position and glow distance, per-row fade and glow distance.
-	// Everything per pixel is then a few multiply-adds.
-	uint16_t *hx = malloc(sizeof(uint16_t) * (size_t)w);
-	uint32_t *gx = malloc(sizeof(uint32_t) * (size_t)w);
-	uint16_t *vy = malloc(sizeof(uint16_t) * (size_t)h);
-	uint32_t *gy = malloc(sizeof(uint32_t) * (size_t)h);
+	// Stack-allocated for all device panel sizes (<= 512 x 1024) to avoid five
+	// heap allocations on every palette transition frame.
+	uint16_t hx_buf[STACK_MAX_W];
+	uint32_t gx_buf[STACK_MAX_W];
+	uint16_t vy_buf[STACK_MAX_H];
+	uint32_t gy_buf[STACK_MAX_H];
+	int32_t base_buf[3 * STACK_MAX_W];
+
+	bool heap = (w > STACK_MAX_W || h > STACK_MAX_H);
+	uint16_t *hx = heap ? malloc(sizeof(uint16_t) * (size_t)w) : hx_buf;
+	uint32_t *gx = heap ? malloc(sizeof(uint32_t) * (size_t)w) : gx_buf;
+	uint16_t *vy = heap ? malloc(sizeof(uint16_t) * (size_t)h) : vy_buf;
+	uint32_t *gy = heap ? malloc(sizeof(uint32_t) * (size_t)h) : gy_buf;
+	int32_t *base = heap ? malloc(sizeof(int32_t) * 3 * (size_t)w) : base_buf;
 	uint16_t glow_w[GLOW_LUT + 1];
-	if (!hx || !gx || !vy || !gy) {
-		free(hx), free(gx), free(vy), free(gy);
+	if (!hx || !gx || !vy || !gy || !base) {
+		if (heap) {
+			free(base), free(hx), free(gx), free(vy), free(gy);
+		}
 		return;
 	}
 
@@ -80,11 +93,6 @@ void ambient_field_render(uint16_t *dst, int w, int h, int stride_px, const ambi
 	for (int i = 0; i < 64; i++) dith[i] = (2 * i + 1) * 512;
 
 	// The wash depends only on the column.
-	int32_t *base = malloc(sizeof(int32_t) * 3 * (size_t)w);
-	if (!base) {
-		free(hx), free(gx), free(vy), free(gy);
-		return;
-	}
 	for (int x = 0; x < w; x++) {
 		for (int k = 0; k < 3; k++) base[3 * x + k] = L[k] + (((R[k] - L[k]) * (int32_t)hx[x]) >> 8);
 	}
@@ -122,9 +130,11 @@ void ambient_field_render(uint16_t *dst, int w, int h, int stride_px, const ambi
 		}
 	}
 
-	free(base);
-	free(hx);
-	free(gx);
-	free(vy);
-	free(gy);
+	if (heap) {
+		free(base);
+		free(hx);
+		free(gx);
+		free(vy);
+		free(gy);
+	}
 }

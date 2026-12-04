@@ -71,6 +71,7 @@ static int s_dac_rate;
 
 static bool s_led_enabled = true; // the LED master switch
 static bool s_idle_off_enabled;
+static bool s_power_saver;
 static bool s_standby;		  // screen off (set by power.c)
 static time_t s_standby_since; // when the screen went off
 static time_t s_last_playing; // when something was last playing
@@ -151,6 +152,10 @@ static void apply(void) {
 		// in progress still shows -- a device that looks dead while it is
 		// charging is worse than a lit LED.
 		set_pattern(charging_now ? PATTERN_CHARGING_RED : PATTERN_OFF);
+		return;
+	}
+	if (s_power_saver && s_standby && !charging_now && !s_wifi_transfer && !s_bt_receiver && !s_dac_active) {
+		set_pattern(PATTERN_OFF);
 		return;
 	}
 	if (s_playing && s_rate > 0) {
@@ -312,6 +317,14 @@ void led_set_standby(bool standby) {
 		s_last_playing = time(NULL);
 		s_standby_since = time(NULL);
 	}
+	apply();
+}
+
+void led_set_power_saver(bool enabled) {
+	if (enabled == s_power_saver) {
+		return;
+	}
+	s_power_saver = enabled;
 	apply();
 }
 

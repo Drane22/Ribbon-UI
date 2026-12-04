@@ -136,6 +136,7 @@ void animpark_watch(lv_obj_t *obj, animpark_cb_t park_cb, animpark_cb_t unpark_c
 	}
 	if (!sweep_timer) {
 		sweep_timer = lv_timer_create(sweep_cb, SWEEP_MS, NULL);
+		power_pause_in_standby(sweep_timer);
 		lv_display_add_event_cb(lv_obj_get_display(obj), refr_start_cb, LV_EVENT_REFR_START, NULL);
 	}
 	e->obj = obj;

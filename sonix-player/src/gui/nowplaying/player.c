@@ -1448,7 +1448,14 @@ static void carousel_sync_adjacent_slot(int slot_idx, int coverloader_slot, bool
 	cover_poll_start();
 }
 
+static bool carousel_deferred;
+
 static void carousel_sync_adjacent_requests(void) {
+	if (!power_screen_is_on() || (power_saver_enabled() && !sheet_open)) {
+		carousel_deferred = true;
+		return;
+	}
+	carousel_deferred = false;
 	carousel_sync_adjacent_slot(0, COVERLOADER_CAROUSEL_PREV, &prev_cover_pending, -1, &carousel_has_prev);
 	carousel_sync_adjacent_slot(2, COVERLOADER_CAROUSEL_NEXT, &next_cover_pending, 1, &carousel_has_next);
 	carousel_layout_slots();
@@ -1671,6 +1678,11 @@ void player_cover_box(int *w, int *h) {
 const lv_image_dsc_t *player_cover_image(const char *path) {
 	if (!path || !*path || strcmp(path, cover_shown_path)) return NULL;
 	return (cslots[1].has_cover && cslots[1].cover.pixels) ? &cslots[1].cover.dsc : NULL;
+}
+
+const cover_image_t *player_cover_entry(const char *path) {
+	if (!path || !*path || strcmp(path, cover_shown_path)) return NULL;
+	return (cslots[1].has_cover && cslots[1].cover.pixels) ? &cslots[1].cover : NULL;
 }
 
 bool player_cover_copy(int size, cover_image_t *out, uint64_t *id) {
@@ -3927,20 +3939,27 @@ static void update_progress(void) {
 	progress_running = (state.status == AUDIO_STATUS_PLAYING && state.progress_total_secs > 0);
 	smooth_timer_sync();
 
-	set_progress_label(state.progress_current_secs, current_total_length);
-	wave_refresh(state.current_file, state.progress_current_secs);
+	bool ui_visible = power_screen_is_on() && sheet_open;
+	if (ui_visible) {
+		set_progress_label(state.progress_current_secs, current_total_length);
+		wave_refresh(state.current_file, state.progress_current_secs);
+	}
 
 	if (state.status == AUDIO_STATUS_PLAYING && !state.live) {
 		device_state_read_ahead(state.progress_current_secs, state.progress_total_secs);
 	}
-	lyrics_request(&state);
-	lyrics_follow(state.progress_current_secs);
+	if (ui_visible) {
+		lyrics_request(&state);
+		lyrics_follow(state.progress_current_secs);
+	}
 	apply_playback_status(state.status);
 
 	bool book = !state.live && audiobook_is_playing();
 	bool episode = !state.live && podcastcache_is_episode(state.current_file);
 	apply_audiobook_mode(book, episode);
-	update_format_label(&state);
+	if (ui_visible) {
+		update_format_label(&state);
+	}
 
 	led_update_playback(state.status == AUDIO_STATUS_PLAYING, state.stream_sample_rate, episode,
 						!state.live && audio_get_dsd_multiple() > 0);
@@ -4012,7 +4031,12 @@ static void smooth_timer_cb(lv_timer_t *timer) {
 static void progress_slider_timer_cb(lv_timer_t *timer) {
 	(void)timer;
 	apply_cover_result();
-	carousel_poll_adjacent();
+	if (power_screen_is_on()) {
+		if (carousel_deferred && sheet_open) {
+			carousel_sync_adjacent_requests();
+		}
+		carousel_poll_adjacent();
+	}
 	update_progress();
 }
 
@@ -4570,6 +4594,7 @@ void player_sheet_open(bool animate) {
 	upnext_refresh();
 	carousel_sync_adjacent_requests();
 	update_queue_and_shortcuts();
+	update_progress();
 
 	lv_obj_set_hidden(player_screen, false);
 	lv_obj_move_background(player_screen);
@@ -5504,7 +5529,7 @@ void player_init(gui_config_t *cfg) {
 
 	progress_slider_timer = lv_timer_create(progress_slider_timer_cb, POLL_PERIOD_IDLE_MS, NULL);
 	audio_set_completion_hook(track_end_hook);
-	power_slow_in_standby(progress_slider_timer, POLL_PERIOD_PLAYING_MS);
+	power_slow_in_standby(progress_slider_timer, 2000);
 
 	sleep_timer = lv_timer_create(sleep_timer_cb, 1000, NULL);
 	lv_timer_pause(sleep_timer);

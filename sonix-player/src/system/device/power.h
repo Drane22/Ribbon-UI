@@ -173,7 +173,7 @@ void power_hold_screen_on(bool hold);
 // of the two letting go does not release the other.
 void power_hold_screen_for_view(bool hold);
 
-// Stops charging once the battery reaches `percent` (80..100; 100 means no
+// Stops charging once the battery reaches `percent` (60..100; 100 means no
 // limit). Whether this can be enforced depends on the charger driver exposing
 // a control node -- power_charge_limit_supported() says whether it found one.
 void power_set_charge_limit(int percent);
@@ -220,6 +220,13 @@ void power_set_standby_enabled(bool enabled);
 // How long the screen stays dark before standby, in seconds (Settings > Power,
 // [power] standby_mem_seconds). Never less than 15.
 void power_set_standby_after(uint32_t seconds);
+
+// Power saver mode ([power] power_saver): with the screen dark, unused radios
+// are parked after at most 20 s instead of the usual wait. The rest of the
+// mode lives in led.c (LED dark in standby) and waveform.c (no new shapes);
+// powersettings_apply() switches all three together.
+void power_set_power_saver(bool enabled);
+bool power_saver_enabled(void);
 
 // Powers the Bluetooth radio and its daemons down, in order, through
 // bluetooth_power_down_stack(). The stock init script starts the whole stack at

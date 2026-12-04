@@ -26,6 +26,7 @@
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/streamturn.h"
 #include "src/system/streaming/qobuzsync.h"
+#include "src/system/device/power.h"
 #include "src/system/device/system.h"
 #include "src/system/core/utils.h"
 #include "src/system/net/wifi.h"
@@ -2386,7 +2387,7 @@ void qobuzpage_init(gui_config_t *cfg) {
 
 	// The queue watchdog: tells the prefetch thread which track is missing next.
 	// One second is enough -- this is about tracks, not frames.
-	lv_timer_create(queue_watch_cb, 1000, NULL);
+	power_slow_in_standby(lv_timer_create(queue_watch_cb, 1000, NULL), 5000);
 	// Created paused: the first cover request starts it.
 	art_timer = lv_timer_create(art_poll_cb, 120, NULL);
 	lv_timer_pause(art_timer);

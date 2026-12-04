@@ -233,17 +233,6 @@ ICONS = [
     # Gapless: two drawings and not one recoloured, because what changes is
     # the gap itself -- the two halves apart while off, closed up while on.
     ("gapless-on-quick.svg", "gapless_on_quick", 46),
-    # Relic Grid card glyphs (34 px on a ~100 px card).
-    ("relic-sword.svg", "relic_sword", 34),
-    ("relic-shield.svg", "relic_shield", 34),
-    ("relic-skull.svg", "relic_skull", 34),
-    ("relic-flask.svg", "relic_flask", 34),
-    ("relic-coins.svg", "relic_coins", 34),
-    ("relic-spikes.svg", "relic_spikes", 34),
-    ("relic-gem.svg", "relic_gem", 34),
-    ("relic-crown.svg", "relic_crown", 34),
-    ("relic-heart.svg", "relic_heart", 34),
-    ("relic-wind.svg", "relic_wind", 34),
     ("gapless-off-quick.svg", "gapless_off_quick", 46),
     # File types, in the file manager and on the web page: one glyph per
     # family, at the size of the folder beside them.
@@ -433,11 +422,9 @@ SECTION_ICON_SIZE = 112
 
 COLOR_ICONS = [
     ("atelier-ribbondrop.png", "atelier_ribbondrop", 56),
-    ("atelier-relicgrid.png", "atelier_relicgrid", 56),
     ("atelier-breakwater.png", "atelier_breakwater", 56),
     ("atelier-towerblast.png", "atelier_towerblast", 56),
     ("atelier-blockblast.png", "atelier_blockblast", 56),
-    ("atelier-orbit.png", "atelier_orbit", 56),
     ("atelier-prism.png", "atelier_prism", 56),
     ("atelier-2048.png", "atelier_2048", 56),
     ("atelier-word.png", "atelier_word", 56),

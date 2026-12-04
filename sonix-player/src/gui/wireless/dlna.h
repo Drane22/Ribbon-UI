@@ -19,5 +19,6 @@
 extern lv_obj_t *dlna_screen;
 
 void dlna_page_init(gui_config_t *cfg);
+void dlna_page_wake(void);
 
 #endif /* GUI_DLNA_H */

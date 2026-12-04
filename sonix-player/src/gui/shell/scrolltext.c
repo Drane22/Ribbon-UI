@@ -2,6 +2,7 @@
 
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/animpark.h"
+#include "src/system/device/power.h"
 
 #include "lvgl/src/misc/lv_text_ap.h"
 
@@ -284,6 +285,7 @@ static void fade_update(lv_obj_t *label) {
 	if (entry->masks && !animpark_is_parked(label)) {
 		if (!fade_timer) {
 			fade_timer = lv_timer_create(fade_poll_cb, FADE_POLL_MS, NULL);
+			power_pause_in_standby(fade_timer);
 		} else {
 			lv_timer_resume(fade_timer);
 		}

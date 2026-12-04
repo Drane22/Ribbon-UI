@@ -1,7 +1,6 @@
 #include "arcade_shell.h"
 #include "arcade_scene.h"
 #include "game_word.h"
-#include "game_relicgrid.h"
 #include "game_ribbondrop.h"
 
 #include <stdio.h>
@@ -31,12 +30,9 @@ static const medal_spec_t MEDAL_SPECS[] = {
 	{"towerblast", {15, 40, 90}},
 	{"blockmosaic", {250, 750, 1800}},
 	{"breakwater", {60, 180, 420}},
-	{"orbit", {18, 45, 100}},
 	{"prism", {8, 20, 40}},
 	{"2048", {2500, 8000, 20000}},
 	{"word", {200, 400, 500}},
-	{"relicgrid", {120, 320, 700}},
-	{"relicgrid_daily", {120, 320, 700}},
 	// Random drops alone score 2.3k-5.6k (tests/ribbondrop_physics.c probes),
 	// so the plan's 600/1800/4000 would give gold for no skill.
 	{"ribbondrop", {3000, 6000, 10000}},
@@ -234,9 +230,6 @@ bool arcade_game_has_saved_run(const char *game_id) {
 	}
 	if (strcmp(game_id, "blockmosaic") == 0) {
 		return game_blockmosaic_has_saved();
-	}
-	if (strcmp(game_id, "relicgrid") == 0) {
-		return game_relicgrid_has_saved();
 	}
 	if (strcmp(game_id, "ribbondrop") == 0) {
 		return game_ribbondrop_has_saved();

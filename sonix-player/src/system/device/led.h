@@ -111,4 +111,9 @@ void led_set_idle_off(bool enabled);
 // while the screen is off. Waking restarts the idle window.
 void led_set_standby(bool standby);
 
+// Power saver: darkens the LED whenever the screen is off (including during
+// local music playback), while keeping charging, Wi-Fi transfer, BT receiver
+// and DAC indicators intact.
+void led_set_power_saver(bool enabled);
+
 #endif /* LED_H */

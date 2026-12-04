@@ -791,14 +791,17 @@ static void auto_off_check(void) {
 	}
 }
 
+static void pump_pace(void);
+
 static void pump_cb(lv_timer_t *timer) {
-	lv_timer_set_period(timer, pump_period());
 	if (!sonixlink_get_enabled()) {
+		lv_timer_pause(timer);
 		return;
 	}
+	lv_timer_set_period(timer, pump_period());
 	auto_off_check();
 	if (!sonixlink_get_enabled()) {
-		lv_timer_set_period(timer, pump_period());
+		lv_timer_pause(timer);
 		return;
 	}
 
@@ -810,10 +813,18 @@ static void pump_cb(lv_timer_t *timer) {
 }
 
 static void pump_pace(void) {
-	if (pump_timer) {
+	if (!pump_timer) {
+		return;
+	}
+	if (sonixlink_get_enabled()) {
 		lv_timer_set_period(pump_timer, pump_period());
+		lv_timer_resume(pump_timer);
+	} else {
+		lv_timer_pause(pump_timer);
 	}
 }
+
+void sonixlink_page_wake(void) { pump_pace(); }
 
 // ---------------------------------------------------------------------------
 // the page

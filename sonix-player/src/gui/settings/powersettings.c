@@ -5,6 +5,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/theme.h"
+#include "src/system/audio/waveform.h"
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 #include "src/system/device/axpcharge.h"
@@ -16,9 +17,17 @@ lv_obj_t *powersettings_screen;
 
 // 80 to 100 in fives. Stopping short of full is what keeps a lithium cell
 // healthy if the device mostly lives on the charger.
-#define CHARGE_LIMIT_MIN 80
+// The MP2731 players: a percentage, enforced by the charger driver. 60 and 70
+// are for a player that lives on the cable (a desk, the USB DAC); the driver
+// takes 50 to 100.
+#define CHARGE_LIMIT_MIN 60
 #define CHARGE_LIMIT_STEP 5
-#define CHARGE_LIMIT_COUNT 5 // 80, 85, 90, 95, 100
+#define CHARGE_LIMIT_COUNT 9 // 60, 65 ... 100
+
+// The R1: the PMIC's target voltage, which has three useful settings. Lowest
+// first, like the percentage slider.
+static const int AXP_LEVELS[] = {AXPCHARGE_LEVEL_70, AXPCHARGE_LEVEL_80, AXPCHARGE_LEVEL_FULL};
+#define AXP_LEVEL_COUNT ((int)(sizeof(AXP_LEVELS) / sizeof(AXP_LEVELS[0])))
 
 static const struct {
 	int minutes;
@@ -43,13 +52,14 @@ static const struct {
 // switch and the card's padding and nothing else.
 #define STANDBY_CLOSED_H 76
 
+static lv_obj_t *power_saver_switch;
 static lv_obj_t *charge_value, *charge_slider;
 static lv_obj_t *auto_off_switch, *auto_off_value, *auto_off_slider, *auto_off_card;
 static lv_obj_t *led_on_switch, *led_off_switch, *led_off_card;
 static lv_obj_t *key_lock_switch;
 static lv_obj_t *standby_switch, *standby_value, *standby_slider, *standby_card;
 static lv_obj_t *charge_note;
-static lv_obj_t *axp_limit_switch, *axp_current_switch; // the R1's two, instead of the slider
+static lv_obj_t *axp_current_switch; // the R1's 500 mA cap
 
 // --- reading the saved values ---
 
@@ -63,6 +73,16 @@ static int charge_index(void) {
 		index = CHARGE_LIMIT_COUNT - 1;
 	}
 	return index;
+}
+
+static int axp_level_index(void) {
+	int level = axpcharge_saved_level();
+	for (int i = 0; i < AXP_LEVEL_COUNT; i++) {
+		if (AXP_LEVELS[i] == level) {
+			return i;
+		}
+	}
+	return AXP_LEVEL_COUNT - 1;
 }
 
 static int auto_off_index(void) {
@@ -99,16 +119,16 @@ static void set_checked(lv_obj_t *sw, bool on) {
 
 void powersettings_apply(void) {
 	if (axpcharge_applies()) {
-		// The R1 has no percentage slider: a percentage limit saved on it
-		// becomes the 80 % switch.
-		if (config_get_int("power", "charge_limit", 100) < 100) {
+		// The R1 has no percentage limit: one saved on it (a config carried
+		// over from another player) becomes the nearest voltage level.
+		long percent = config_get_int("power", "charge_limit", 100);
+		if (percent < 100) {
 			config_set_int("power", "charge_limit", 100);
-			config_set_bool("power", "charge_limit_80", true);
+			axpcharge_save_level((int)percent);
 			config_save();
 		}
 		power_set_charge_limit(100);
-		axpcharge_set(config_get_bool("power", "charge_limit_80", false),
-					  config_get_bool("power", "charge_500ma", false));
+		axpcharge_set(axpcharge_saved_level(), config_get_bool("power", "charge_500ma", false));
 	} else {
 		power_set_charge_limit(CHARGE_LIMIT_MIN + (charge_index() * CHARGE_LIMIT_STEP));
 	}
@@ -120,6 +140,13 @@ void powersettings_apply(void) {
 	power_set_standby_enabled(config_get_bool("power", "standby_mem", true));
 	power_set_standby_after((uint32_t)STANDBY_AFTER[standby_after_index()].seconds);
 
+	// Power saver: darkens the playback LED with the screen off, parks idle
+	// radios sooner, and works out no new waveforms (saved ones still show).
+	bool saver = config_get_bool("power", "power_saver", false);
+	power_set_power_saver(saver);
+	led_set_power_saver(saver);
+	waveform_set_power_saver(saver);
+
 	// The LED master switch comes first: with it off there is nothing for the
 	// standby option to turn off, and led.c keeps the charge indicator alive
 	// on its own regardless.
@@ -130,12 +157,17 @@ void powersettings_apply(void) {
 }
 
 static void refresh_labels(void) {
-	if (charge_value) {
-		lv_label_set_text_fmt(charge_value, "%d%%", CHARGE_LIMIT_MIN + (charge_index() * CHARGE_LIMIT_STEP));
-	}
-	if (axp_limit_switch) {
-		set_checked(axp_limit_switch, config_get_bool("power", "charge_limit_80", false));
+	if (axp_current_switch) {
+		// A voltage, not a gauge reading: the level is approximate, hence "~".
+		int level = AXP_LEVELS[axp_level_index()];
+		if (level < AXPCHARGE_LEVEL_FULL) {
+			lv_label_set_text_fmt(charge_value, "~%d%%", level);
+		} else {
+			lv_label_set_text(charge_value, "100%");
+		}
 		set_checked(axp_current_switch, config_get_bool("power", "charge_500ma", false));
+	} else if (charge_value) {
+		lv_label_set_text_fmt(charge_value, "%d%%", CHARGE_LIMIT_MIN + (charge_index() * CHARGE_LIMIT_STEP));
 	}
 	lv_label_set_text(auto_off_value, tr(AUTO_OFF[auto_off_index()].label));
 
@@ -163,6 +195,9 @@ static void refresh_labels(void) {
 		lv_obj_set_style_opa(led_off_card, LV_OPA_40, 0);
 	}
 
+	if (power_saver_switch) {
+		set_checked(power_saver_switch, config_get_bool("power", "power_saver", false));
+	}
 	set_checked(key_lock_switch, config_get_bool("power", "lock_keys_screen_off", false));
 
 	// Standby and its wait, on one card like the automatic power-off below.
@@ -197,9 +232,13 @@ static void charge_changed_cb(lv_event_t *e) {
 	refresh_labels();
 }
 
-static void axp_limit_toggled_cb(lv_event_t *e) {
+static void axp_level_changed_cb(lv_event_t *e) {
 	(void)e;
-	config_set_bool("power", "charge_limit_80", lv_obj_has_state(axp_limit_switch, LV_STATE_CHECKED));
+	int index = (int)lv_slider_get_value(charge_slider);
+	if (index < 0 || index >= AXP_LEVEL_COUNT) {
+		return;
+	}
+	axpcharge_save_level(AXP_LEVELS[index]);
 	config_save();
 	powersettings_apply();
 	refresh_labels();
@@ -241,6 +280,14 @@ static void led_on_toggled_cb(lv_event_t *e) {
 	refresh_labels();
 }
 
+static void power_saver_toggled_cb(lv_event_t *e) {
+	(void)e;
+	config_set_bool("power", "power_saver", lv_obj_has_state(power_saver_switch, LV_STATE_CHECKED));
+	config_save();
+	powersettings_apply();
+	refresh_labels();
+}
+
 static void key_lock_toggled_cb(lv_event_t *e) {
 	(void)e;
 	config_set_bool("power", "lock_keys_screen_off", lv_obj_has_state(key_lock_switch, LV_STATE_CHECKED));
@@ -277,6 +324,14 @@ static void standby_toggled_cb(lv_event_t *e) {
 void powersettings_init(gui_config_t *cfg) {
 	lv_obj_t *container = settingsrow_page(powersettings_screen, cfg, "power");
 
+	settingsrow_toggle(container, "power_saver", &power_saver_switch, power_saver_toggled_cb);
+	lv_obj_t *saver_note = lv_label_create(container);
+	lv_label_set_long_mode(saver_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(saver_note, lv_pct(100));
+	lv_obj_add_style(saver_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(saver_note, &font_ui_22, 0);
+	lv_label_set_text(saver_note, tr("power_saver_note"));
+
 	// Suspend-to-RAM standby: suspends the player a while after the screen goes
 	// off to save battery, and playback resumes on wake. On by default. What it
 	// waits for is the screen going dark, and that timeout lives on the Screen
@@ -294,11 +349,13 @@ void powersettings_init(gui_config_t *cfg) {
 	lv_label_set_text(standby_note, tr("power_standby_mem_note"));
 
 	// The R1 charges through its PMIC, which takes a lower target voltage and a
-	// lower current rather than a percentage: two switches there, the slider
-	// everywhere else.
+	// lower current rather than a percentage: three voltage levels and a
+	// current switch there, the percentage slider everywhere else.
 	bool pmic = axpcharge_applies();
 	if (pmic) {
-		settingsrow_toggle(container, "power_charge_limit_80", &axp_limit_switch, axp_limit_toggled_cb);
+		settingsrow_slider(container, "power_charge_limit", AXP_LEVEL_COUNT, &charge_value, &charge_slider,
+						   axp_level_changed_cb);
+		lv_slider_set_value(charge_slider, axp_level_index(), LV_ANIM_OFF);
 		lv_obj_t *limit_note = lv_label_create(container);
 		lv_label_set_long_mode(limit_note, LV_LABEL_LONG_WRAP);
 		lv_obj_set_width(limit_note, lv_pct(100));

@@ -10,6 +10,30 @@
 
 #define MP2731_NODE "/sys/class/power_supply/mp2731-charger"
 
+static int snap_level(long level) {
+	if (level <= 75) {
+		return AXPCHARGE_LEVEL_70;
+	}
+	if (level < 100) {
+		return AXPCHARGE_LEVEL_80;
+	}
+	return AXPCHARGE_LEVEL_FULL;
+}
+
+int axpcharge_saved_level(void) {
+	long level = config_get_int("power", "axp_charge_level", -1);
+	if (level < 0) {
+		return config_get_bool("power", "charge_limit_80", false) ? AXPCHARGE_LEVEL_80 : AXPCHARGE_LEVEL_FULL;
+	}
+	return snap_level(level);
+}
+
+void axpcharge_save_level(int level) {
+	level = snap_level(level);
+	config_set_int("power", "axp_charge_level", level);
+	config_set_bool("power", "charge_limit_80", level < AXPCHARGE_LEVEL_FULL);
+}
+
 bool axpcharge_applies(void) {
 	static int answer = -1;
 	if (answer < 0) {
@@ -22,8 +46,8 @@ bool axpcharge_applies(void) {
 #ifdef HOST_BUILD
 
 // The simulator has no PMIC: the switches are shown and saved, nothing more.
-void axpcharge_set(bool limit_voltage, bool limit_current) {
-	(void)limit_voltage;
+void axpcharge_set(int level, bool limit_current) {
+	(void)level;
 	(void)limit_current;
 }
 void axpcharge_tick(void) {}
@@ -62,9 +86,11 @@ bool axpcharge_reg_write(uint8_t reg, uint8_t value) {
 // REG64h[2:0], charge target voltage: 1 4.00 V, 2 4.10 V, 3 4.20 V, 4 4.35 V,
 // 5 4.40 V. The R1's axp2101.sh loads the driver with
 // charge_voltage_limit=4400, which the driver writes here at every boot.
+// On the R1's 4.40 V cell, 4.20 V stops at about 80 % and 4.10 V at about 70 %.
 #define AXP_REG_VOLTAGE 0x64
 #define AXP_VOLTAGE_MASK 0x07u
-#define AXP_VOLTAGE_CAP 3u
+#define AXP_VOLTAGE_CAP_80 3u
+#define AXP_VOLTAGE_CAP_70 2u
 #define AXP_VOLTAGE_STOCK 5u
 
 // How often the tick re-asserts the switches, and retries after a failure.
@@ -75,12 +101,13 @@ bool axpcharge_reg_write(uint8_t reg, uint8_t value) {
 #define CURRENT_KEY "axp_charge_current"
 
 static bool configured;
-static bool want_voltage, want_current;
+static int want_level = AXPCHARGE_LEVEL_FULL;
+static bool want_current;
 static bool holding;
 static long long next_ms;
 
 // The voltage to go back to: the register as first found, unless it already
-// held the cap, left there by an earlier run.
+// held one of the caps, left there by an earlier run.
 static uint8_t voltage_stock = AXP_VOLTAGE_STOCK;
 static bool voltage_seen;
 
@@ -146,11 +173,15 @@ static bool apply_voltage(void) {
 	}
 	if (!voltage_seen) {
 		voltage_seen = true;
-		if ((v & AXP_VOLTAGE_MASK) != AXP_VOLTAGE_CAP) {
-			voltage_stock = v & AXP_VOLTAGE_MASK;
+		uint8_t found = v & AXP_VOLTAGE_MASK;
+		if (found != AXP_VOLTAGE_CAP_80 && found != AXP_VOLTAGE_CAP_70) {
+			voltage_stock = found;
 		}
 	}
-	return set_field(AXP_REG_VOLTAGE, AXP_VOLTAGE_MASK, want_voltage ? AXP_VOLTAGE_CAP : voltage_stock);
+	uint8_t target = want_level <= AXPCHARGE_LEVEL_70   ? AXP_VOLTAGE_CAP_70
+					 : want_level < AXPCHARGE_LEVEL_FULL ? AXP_VOLTAGE_CAP_80
+														 : voltage_stock;
+	return set_field(AXP_REG_VOLTAGE, AXP_VOLTAGE_MASK, target);
 }
 
 // On: a current above the cap is saved, then lowered; one already at or below
@@ -186,7 +217,7 @@ static bool apply(void) {
 	ok = apply_current() && ok;
 
 	uint8_t status;
-	holding = want_voltage && axp_read(AXP_REG_STATUS, &status) && (status & 7u) == AXP_STATUS_DONE;
+	holding = want_level < AXPCHARGE_LEVEL_FULL && axp_read(AXP_REG_STATUS, &status) && (status & 7u) == AXP_STATUS_DONE;
 	return ok;
 }
 
@@ -206,18 +237,23 @@ static void log_first_contact(void) {
 		   current_ma(cur & AXP_CURRENT_MASK));
 }
 
-void axpcharge_set(bool limit_voltage, bool limit_current) {
+void axpcharge_set(int level, bool limit_current) {
 	if (!axpcharge_applies()) {
 		return;
 	}
 	log_first_contact();
 	configured = true;
-	want_voltage = limit_voltage;
+	want_level = snap_level(level);
 	want_current = limit_current;
 	bool ok = apply();
 	next_ms = now_ms() + REASSERT_MS;
-	printf("axpcharge: charge limit %s, 500 mA limit %s%s\n", want_voltage ? "on" : "off",
-		   want_current ? "on" : "off", ok ? "" : " (the PMIC did not take it, retrying)");
+	if (want_level < AXPCHARGE_LEVEL_FULL) {
+		printf("axpcharge: charge limit about %d %%, 500 mA limit %s%s\n", want_level, want_current ? "on" : "off",
+			   ok ? "" : " (the PMIC did not take it, retrying)");
+	} else {
+		printf("axpcharge: charge limit off, 500 mA limit %s%s\n", want_current ? "on" : "off",
+			   ok ? "" : " (the PMIC did not take it, retrying)");
+	}
 }
 
 void axpcharge_tick(void) {

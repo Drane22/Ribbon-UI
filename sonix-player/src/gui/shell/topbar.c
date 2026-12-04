@@ -13,6 +13,7 @@
 #include "src/gui/shell/clocklabel.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/nowplaying/player.h"
+#include "src/gui/settings/screensaver.h"
 #include "src/gui/shell/quickpanel.h"
 #include "src/gui/shell/theme.h"
 #include "src/system/remote/airplay.h"
@@ -1201,6 +1202,9 @@ void topbar_tint_hold(bool held) {
 void topbar_bring_to_front(void) {
 	if (top_bar) {
 		lv_obj_move_foreground(top_bar);
+	}
+	if (screensaver_is_visible()) {
+		screensaver_keep_in_front();
 	}
 }
 

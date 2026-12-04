@@ -12,12 +12,16 @@
 
 #define CHECK_MS 5000
 
-#define WARN_PERCENT 5
+// Four points above the shutdown, so the notice leaves time to find a cable.
+#define WARN_PERCENT 7
 // The notice comes back only after a charge: the gauge reads the cell's
 // voltage, which climbs a few points again whenever the load drops.
-#define WARN_AGAIN_PERCENT 10
+#define WARN_AGAIN_PERCENT 12
 
-#define OFF_PERCENT 1
+// 3 % rather than the last 1 %: a lithium cell run right down to the PMIC's
+// cut-off, and left there, ages faster than one stopped with a little in
+// reserve for its own self-discharge while it sits switched off.
+#define OFF_PERCENT 3
 // Readings in a row at OFF_PERCENT or under before the countdown starts: a
 // voltage gauge dips for a moment under a burst of load, and the first reading
 // after a boot or a wake can be stale.
@@ -121,7 +125,7 @@ static void check_cb(lv_timer_t *timer) {
 	}
 	low_readings = 0;
 
-	// Only in the band above the shutdown: a player switched on at 1 % goes
+	// Only in the band above the shutdown: a player switched on at 3 % goes
 	// straight to the countdown.
 	if (!warned && percent <= WARN_PERCENT) {
 		warned = true;
