@@ -1,7 +1,9 @@
 #ifndef SYSTEM_H
 #define SYSTEM_H
 
+#include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef struct {
 	// Preferred block device, e.g. "/dev/mmcblk0p1". May be NULL: the player
@@ -85,6 +87,40 @@ bool storage_card_attached(void);
 // mount, and statvfs() or a write on the bare directory lands on the internal
 // storage instead of the card.
 bool storage_sd_ready(void);
+bool storage_card_usable(void);
+
+int storage_card_unclean(void);
+void storage_probe_unclean(const char *device);
+void storage_note_update_handover(void);
+bool storage_card_fstype(char *out, size_t out_size);
+
+typedef enum {
+	STORAGE_FORMAT_OK,
+	STORAGE_FORMAT_UNSUPPORTED,
+	STORAGE_FORMAT_NO_CARD,
+	STORAGE_FORMAT_BUSY,
+	STORAGE_FORMAT_FAILED,
+	STORAGE_FORMAT_NOT_MOUNTED,
+} storage_format_result_t;
+
+bool storage_format_supported(void);
+storage_format_result_t storage_format_card(void);
+bool storage_format_active(void);
+
+typedef enum {
+	STORAGE_CHECK_CLEAN,
+	STORAGE_CHECK_LOST,
+	STORAGE_CHECK_REPAIRED,
+	STORAGE_CHECK_DAMAGED,
+	STORAGE_CHECK_UNSUPPORTED,
+	STORAGE_CHECK_NO_CARD,
+	STORAGE_CHECK_BUSY,
+	STORAGE_CHECK_FAILED,
+	STORAGE_CHECK_NOT_MOUNTED,
+} storage_check_result_t;
+
+bool storage_check_supported(void);
+storage_check_result_t storage_check_card(bool repair, uint64_t *lost_bytes);
 
 // Reopens whichever of the card's databases -- music, audiobooks, radio,
 // podcasts, thumbnails -- was deleted or replaced since it was opened. Called

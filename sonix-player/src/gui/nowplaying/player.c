@@ -19,6 +19,7 @@
 #include "src/gui/nowplaying/lyricsearch.h"
 #include "src/gui/nowplaying/trackmenu.h"
 #include "src/gui/nowplaying/upnext.h"
+#include "src/gui/nowplaying/vumeter.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
@@ -228,6 +229,9 @@ static lv_obj_t *drag_caption_label;
 // Track Info Row
 static lv_obj_t *track_info_row;
 static lv_obj_t *song_title_label;
+static bool vu_enabled;
+static void vu_sync_visibility(void);
+
 static lv_obj_t *song_artist_label;
 static lv_obj_t *fav_btn_obj;
 static lv_obj_t *fav_btn_icon;
@@ -533,6 +537,34 @@ static void compute_target_palette(ambient_palette_t *out) {
 	ambient_palette_fixed(idx, preset_rgb, out);
 }
 
+static void vu_sync_visibility(void) {
+	bool show = vu_enabled && sheet_open && power_screen_is_on() && lyrics_state == LYRICS_VIEW_NONE;
+	vumeter_show(show);
+}
+
+bool player_vu_enabled(void) { return vu_enabled; }
+
+void player_vu_set(bool on) {
+	if (vu_enabled == on) {
+		return;
+	}
+	vu_enabled = on;
+	config_set_bool("screen", "vu_meter", on);
+	config_save();
+	vu_sync_visibility();
+}
+
+int player_vu_style(void) { return (int)vumeter_style(); }
+
+void player_vu_style_set(int style) {
+	if (style < 0 || style >= VUMETER_STYLES || style == (int)vumeter_style()) {
+		return;
+	}
+	vumeter_set_style((vumeter_style_t)style);
+	config_set_int("screen", "vu_style", style);
+	config_save();
+}
+
 static void apply_palette_to_widgets(void) {
 	if (!player_screen) {
 		return;
@@ -618,6 +650,7 @@ static void apply_palette_to_widgets(void) {
 		lv_obj_set_style_image_recolor(fs_play_icon, pal_cur.accent_ink, 0);
 		lv_obj_set_style_image_recolor_opa(fs_play_icon, LV_OPA_COVER, 0);
 	}
+	vumeter_set_color(pal_cur.accent);
 
 	lv_obj_t *primary_icons[] = {prev_icon, next_icon, fs_prev_icon, fs_next_icon};
 	for (size_t i = 0; i < sizeof(primary_icons) / sizeof(primary_icons[0]); i++) {
@@ -1082,6 +1115,22 @@ static lv_obj_t *field_view_create(lv_obj_t *parent, int view) {
 	return holder;
 }
 
+// Re-anchors the level meter to the hero frame as it is sized now. Read from
+// the style sizes just set rather than the object's coordinates, which LVGL
+// only brings up to date at the next layout pass.
+static void vu_follow_hero(void) {
+	lv_obj_t *frame = cslots[1].frame;
+	if (!frame) {
+		return;
+	}
+	int w = (int)lv_obj_get_style_width(frame, LV_PART_MAIN);
+	int h = (int)lv_obj_get_style_height(frame, LV_PART_MAIN);
+	if (w <= 0 || h <= 0) {
+		w = h = hero_box;
+	}
+	vumeter_place(frame, 10, h - 10, w - 20);
+}
+
 static void slot_apply_geometry(carousel_slot_t *s, int max_box) {
 	if (!s->frame) {
 		return;
@@ -1117,6 +1166,13 @@ static void slot_apply_geometry(carousel_slot_t *s, int max_box) {
 			lv_obj_set_hidden(s->placeholder, false);
 			lv_obj_center(s->placeholder);
 		}
+	}
+	// The meter sits along the bottom of the hero sleeve, and the sleeve takes
+	// the cover's own shape: a wide or tall cover is not hero_box square, and a
+	// meter left at the square's bottom edge would fall outside the frame and
+	// be clipped away.
+	if (s == &cslots[1]) {
+		vu_follow_hero();
 	}
 }
 
@@ -1596,6 +1652,11 @@ static void carousel_drag_cb(lv_event_t *e) {
 	if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
 		tracking = false;
 		if (!engaged) {
+			if (code == LV_EVENT_RELEASED && vu_enabled && lyrics_state == LYRICS_VIEW_NONE &&
+				LV_ABS(p.x - start_pt.x) <= 16 && LV_ABS(p.y - start_pt.y) <= 16 &&
+				vumeter_hit(&start_pt) && vumeter_hit(&p)) {
+				player_vu_style_set(((int)vumeter_style() + 1) % VUMETER_STYLES);
+			}
 			return;
 		}
 		engaged = false;
@@ -2417,6 +2478,24 @@ static void tidal_fav_done(bool ok, const char *error, void *user) {
 	(void)user;
 	snprintf(fav_error, sizeof(fav_error), "%s", ok ? "" : (error && error[0] ? error : tr("tidal_favourites_failed")));
 	gui_post(fav_error_async, NULL);
+}
+
+static void artist_label_click_cb(lv_event_t *e) {
+	(void)e;
+	// A drag of the sheet or the switcher that started on the name is not a
+	// tap on it -- the same guard as the buttons beside it.
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	if (live_mode || audiobook_mode || dlna_owns_playback()) {
+		return;
+	}
+	device_state_t state;
+	device_state_get(&state);
+	if (state.live || !state.metadata.artist[0]) {
+		return;
+	}
+	medialist_open_artist(state.metadata.artist);
 }
 
 static void fav_btn_event_cb(lv_event_t *e) {
@@ -3940,6 +4019,7 @@ static void update_progress(void) {
 	smooth_timer_sync();
 
 	bool ui_visible = power_screen_is_on() && sheet_open;
+	vu_sync_visibility();
 	if (ui_visible) {
 		set_progress_label(state.progress_current_secs, current_total_length);
 		wave_refresh(state.current_file, state.progress_current_secs);
@@ -4974,6 +5054,15 @@ void player_init(gui_config_t *cfg) {
 	lv_image_set_src(podcast_badge, &icon_podcast_badge);
 	lv_obj_set_hidden(podcast_badge, true);
 
+	// Output-synced VU / spectrum meter along the bottom of the hero cover.
+	// Built here, once: every other vumeter_* call is a no-op until it is.
+	vumeter_create(cslots[1].frame);
+	vu_follow_hero();
+	vumeter_set_style((vumeter_style_t)config_get_int("screen", "vu_style", VUMETER_BARS));
+	vu_enabled = config_get_bool("screen", "vu_meter", false);
+	vumeter_set_color(pal_cur.accent);
+	vu_sync_visibility();
+
 	// Unobtrusive Drag Up-Next / Previous floating caption
 	drag_caption_pill = lv_obj_create(carousel_stage);
 	style_clean_box(drag_caption_pill);
@@ -5109,6 +5198,9 @@ void player_init(gui_config_t *cfg) {
 	lv_label_set_text(song_artist_label, "");
 	lv_obj_set_width(song_artist_label, lv_pct(100));
 	lv_obj_set_style_text_font(song_artist_label, &font_ui_20, 0);
+	lv_obj_set_clickable(song_artist_label, true);
+	lv_obj_set_ext_click_area(song_artist_label, 10);
+	lv_obj_add_event_cb(song_artist_label, artist_label_click_cb, LV_EVENT_CLICKED, NULL);
 	scrolltext_apply(song_artist_label);
 
 	fav_btn_obj = make_icon_btn(track_info_row, 44, 44, &icon_star, fav_btn_event_cb, NULL, &fav_btn_icon);

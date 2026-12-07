@@ -204,6 +204,11 @@ bool firmware_update_start(void) {
 	// time would otherwise be whatever the RTC last knew.
 	clock_shutdown();
 
+	// Which card went to the update clean, so the dirty flag the recovery
+	// kernel leaves on it is not reported as an unsafe removal at the next
+	// start (storage_probe_unclean).
+	storage_note_update_handover();
+
 	// The recovery kernel reads the update off the card: it finds it clean.
 	storage_release_for_shutdown();
 	sync();

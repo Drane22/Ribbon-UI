@@ -3,6 +3,7 @@
 #include "src/system/device/adb.h"
 #include "src/system/device/power.h"
 #include "src/system/device/sysinfo.h"
+#include "src/system/device/system.h"
 
 #include <dirent.h>
 #include <limits.h>
@@ -682,6 +683,9 @@ static bool host_ejected(void) {
 // Hands the card to the host. Ordering is what the stock player does: stop
 // touching the filesystem, unmount, then export the raw device.
 static void storage_export(void) {
+	if (storage_format_active()) {
+		return;
+	}
 	fprintf(stderr, "usb: host attached, exporting %s\n", sd_device);
 
 	// Said first, not last.
@@ -833,6 +837,7 @@ static void storage_restore(void) {
 		// read-only and would leave the card browsable and nothing else after
 		// every USB session. The types are named rather than guessed: busybox
 		// guessing tries ntfs like any other type.
+		storage_probe_unclean(sd_device);
 		char remount[1600];
 		snprintf(remount, sizeof(remount),
 				 "mount -t exfat,vfat,ext4,ext3,ext2,ntfs3 %s %s 2>/dev/null || "

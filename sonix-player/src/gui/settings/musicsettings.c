@@ -18,6 +18,7 @@
 #include "src/gui/audio/peqpage.h"
 #include "src/gui/nowplaying/coverflow.h"
 #include "src/gui/settings/artistexceptions.h"
+#include "src/gui/settings/lastfmsettings.h"
 #include "src/gui/settings/listenbrainzsettings.h"
 #include "src/gui/library/medialist.h"
 #include "src/gui/shell/settingsrow.h"
@@ -1354,6 +1355,11 @@ static void album_head_cb(lv_event_t *e) {
 }
 
 static lv_obj_t *nowplaying_at_boot_switch;
+static lv_obj_t *vu_meter_switch;
+
+static void vu_meter_cb(lv_event_t *e) {
+	player_vu_set(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
 
 static void nowplaying_at_boot_cb(lv_event_t *e) {
 	config_set_bool("music", "nowplaying_at_boot", lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
@@ -1670,6 +1676,12 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 	option_note(container, "musicsettings_nowplaying_at_boot_note");
 	if (config_get_bool("music", "nowplaying_at_boot", false)) {
 		lv_obj_add_state(nowplaying_at_boot_switch, LV_STATE_CHECKED);
+	}
+
+	settingsrow_toggle(container, "musicsettings_vu_meter", &vu_meter_switch, vu_meter_cb);
+	option_note(container, "musicsettings_vu_meter_note");
+	if (player_vu_enabled()) {
+		lv_obj_add_state(vu_meter_switch, LV_STATE_CHECKED);
 	}
 
 	// First-class Lyrics preferences (Mode A Integrated vs Mode B Full-screen,
@@ -2066,6 +2078,9 @@ void musicsettings_init(gui_config_t *cfg) {
 	settingsrow_add(container, "musicsettings_now_playing", NULL, switch_screen_cb, nowplaying_screen);
 
 	settingsrow_add(container, "music_listening_stats", NULL, switch_screen_cb, listeningstats_screen);
+
+	lastfmsettings_init(cfg);
+	settingsrow_add(container, "lastfm", NULL, switch_screen_cb, lastfmsettings_screen());
 
 	listenbrainzsettings_init(cfg);
 	settingsrow_add(container, "listenbrainz", NULL, switch_screen_cb, listenbrainzsettings_screen());

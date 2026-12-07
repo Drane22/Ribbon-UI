@@ -193,6 +193,42 @@ class RibbonAppearanceTest(unittest.TestCase):
                         distance = abs(colorsys.rgb_to_hsv(*fill[:3])[0] - colorsys.rgb_to_hsv(*rgb)[0])
                         self.assertLess(min(distance, 1 - distance), 0.035)
 
+    def test_level_meter_sits_inside_the_cover(self):
+        # The meter must be built at all (it once never was) and must follow a
+        # cover that is not square: a 16:9 sleeve ends well above hero_box.
+        import math
+        import struct
+        period = [int(20000 * math.sin(2 * math.pi * k / 50)) for k in range(50)]  # 441 Hz at 22.05 kHz
+        tone = b"".join(struct.pack("<hh", v, v) for v in period) * (22050 // 50 * 12)
+        for height in (800, 720):
+            with self.subTest(height=height), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                album = root / "sd" / "wide"
+                album.mkdir(parents=True)
+                Image.new("RGB", (480, 270), (160, 60, 40)).save(album / "cover.jpg")
+                track = album / "music.wav"
+                with wave.open(str(track), "wb") as audio:
+                    audio.setparams((2, 2, 22050, 0, "NONE", ""))
+                    audio.writeframes(tone)
+                shots = {}
+                for on in (0, 1):
+                    (root / "config.ini").write_text(
+                        "[ui]\nlanguage = English\nstartup_animation = 0\ndark_theme = 1\n"
+                        f"[clock]\nconfigured = 1\n[screen]\nvu_meter = {on}\nvu_style = 0\n")
+                    self.run_ui(root, height, [f"play_queue 0 {track}", "wait 1500", f"shot {root}/vu{on}.png"])
+                    shots[on] = Image.open(root / f"vu{on}.png").convert("RGB")
+                # The cover's rows, down the middle column of the meter-less shot.
+                cover_rows = [y for y in range(height) if
+                              sum(abs(a - b) for a, b in zip(shots[0].getpixel((240, y)), (160, 60, 40))) < 60]
+                self.assertTrue(cover_rows, "the wide cover is not on screen")
+                top, bottom = min(cover_rows), max(cover_rows)
+                self.assertLess(bottom - top, 330, "the cover was not drawn wide")
+                changed = [y for y in range(60, height - 200) for x in range(40, 440, 4)
+                           if sum(abs(a - b) for a, b in zip(shots[0].getpixel((x, y)), shots[1].getpixel((x, y)))) > 60]
+                self.assertGreater(len(changed), 200, "the level meter did not appear")
+                self.assertGreaterEqual(min(changed), top)
+                self.assertLessEqual(max(changed), bottom + 1)
+
     def test_carousel_peek_cancel_and_commit(self):
         for height in (800, 720):
             with self.subTest(height=height), tempfile.TemporaryDirectory() as folder:

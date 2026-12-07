@@ -27,6 +27,10 @@
 //     api_key = ...
 //     api_secret = ...
 //
+//     [lastfm]
+//     api_key = ...
+//     api_secret = ...
+//
 // and shipped sealed, as /usr/resource/sonix/components/streaming-keys.bin, by
 // tools/seal_streamkeys.py. The key that opens it is not in the source: the
 // tool keeps it in streaming-keys.key, outside git, and the Makefile compiles
@@ -62,8 +66,16 @@ const char *streamkeys_tidal_client_secret(void);
 // application: it is requested free on podcastindex.org, and each request is
 // signed with the SHA-1 of key + secret + time. Same rule as the other two:
 // out of the source, in a file whoever assembles the firmware fills in.
+#define STREAMKEYS_CARD_FILE "streaming-keys.ini"
+
+// Reads STREAMKEYS_CARD_FILE under `sd_root` when streamkeys_init() found no
+// keys in the firmware or config. Returns true when at least one key loaded.
+bool streamkeys_load_card(const char *sd_root);
+
 const char *streamkeys_podcast_key(void);
 const char *streamkeys_podcast_secret(void);
+const char *streamkeys_lastfm_key(void);
+const char *streamkeys_lastfm_secret(void);
 
 // Where they were read from, for the log and the information page. NULL when
 // none were found.

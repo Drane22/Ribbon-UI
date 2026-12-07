@@ -14,7 +14,33 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 </tr>
 </table>
 
+## What's new in v1.4.5
+
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/level-meter-bars-r1.png" width="260" alt="Now Playing with level bars along the bottom of the album sleeve"><br><sub><b>Level meter · Bars</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/level-meter-dials-r1.png" width="260" alt="Now Playing with twin VU needles over the sleeve"><br><sub><b>Level meter · Dials</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/level-meter-spectrum-r3pii.png" width="260" alt="R3 Pro II Now Playing with a 10-band spectrum over the sleeve"><br><sub><b>Spectrum · R3 Pro II</b></sub></td>
+</tr>
+</table>
+
+- **Level meter.** Turn on **Level meter** in Settings → Music → Now Playing to show levels along the bottom of the sleeve. Tap the meter to switch between **Bars**, **Dials** and a **10-band spectrum**. It follows what you hear, including Bluetooth delay, and it stays inside wide and tall covers. It hides over lyrics and while the screen is off.
+- **Library.** Tap the artist's name on Now Playing to open their music. [Most played](previews/atelier/ribbon/most-played-r1.png) shows how many times each track has played.
+- **Bluetooth sound.** When the headphones and the track use different sample rates (44.1 and 48 kHz), the player now converts the rate itself, with a higher-quality filter than ALSA's. Gapless albums stay gapless over Bluetooth.
+- **SD card.** Settings → System → **SD card** shows used and free space, the filesystem and whether the card was removed safely. **Check card** finds and frees space lost to unsafe removal on FAT32 and exFAT without touching your files. **Speed test** measures write and read speed with a 16 MB file. **Format card** formats the card as FAT32.
+- **Last.fm returns.** Last.fm scrobbling (Settings → Music → Last.fm) works alongside ListenBrainz. Sign in by scanning a QR code with your phone. Scrobbles made offline are sent later. Last.fm needs API keys: put a `streaming-keys.ini` with them at the root of the card.
+- **Wi-Fi.** **Add network** in Wi-Fi settings joins a hidden network.
+- **Safer updates.** An update waits until the battery has at least 30% or the player is charging. Internet radio now follows the volume over USB-C, and stations from `radio.txt` with long, similar addresses no longer share one favourite.
+
 ## What's new in v1.4.4
+
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/lockscreen-album-r1.png" width="260" alt="Lockscreen with the clock over a blurred, darkened copy of the album artwork"><br><sub><b>Album lockscreen · R1</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/lockscreen-album-r3pii.png" width="260" alt="R3 Pro II lockscreen over a blurred pink album background"><br><sub><b>Album lockscreen · R3 Pro II</b></sub></td>
+<td align="center" valign="top" width="33%"><img src="previews/atelier/ribbon/power-saver-r1.png" width="260" alt="Settings → Power with Power saver, Standby and Charge limit"><br><sub><b>Power saver</b></sub></td>
+</tr>
+</table>
 
 - **Lockscreen.** The lockscreen and desk clock show a darkened, blurred copy of the playing album's artwork, in the dark and the light theme alike. Home's mini player gains a **Next** button.
 - **Battery life.** **Power saver** (Settings → Power) turns the status LED off while the screen is dark, parks unused Wi-Fi and Bluetooth after 20 seconds, and makes no new waveforms. With the screen off the player wakes less often and page timers pause, and DLNA and SonixLink no longer poll while they're switched off.
@@ -115,13 +141,13 @@ make -C sonix-player test-ribbon            # simulator screens on both panels, 
 
 | Target | Covers |
 | --- | --- |
-| `check` | Fast C unit suites, language key/placeholder parity across all 28 `.ini` files, and firmware packer tests |
+| `check` | Fast C unit suites, language key/placeholder parity across all 28 `.ini` files, firmware packer tests, and the SD card checker on real FAT32 and exFAT images (needs `dosfstools` and `exfatprogs`, skipped without them) |
 | `test-nowplaying` | Palette contrast, lyrics timing, queue lookahead |
 | `test-arcade-contacts` | Arcade collisions and saved runs, including Ribbon Drop's physics and redraws |
 | `test-listening-stats` · `test-smart-mix` | Listening stats and recaps, and the four Smart Mixes |
 | `test-os-features` | Sound per output, sleep timer countdown, fade and finish-track |
 | `test-bootmark` | The start-up mark against the boot logo, and the progress pacing |
-| `test-ribbon` | Appearance, accents, carousel and Ribbon Word in the simulator at 480 × 800 and 480 × 720 |
+| `test-ribbon` | Appearance, accents, carousel, the level meter and Ribbon Word in the simulator at 480 × 800 and 480 × 720 |
 
 Radio pairing, DAC output, battery life and device frame timing require hardware.
 

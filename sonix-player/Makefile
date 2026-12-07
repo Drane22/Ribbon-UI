@@ -335,8 +335,17 @@ $(addprefix test-,$(ARCADE_TESTS)): test-%:
 		-Wl,--gc-sections -lm -o build_host/tests/$*
 	./build_host/tests/$*
 
+# fatcheck against images the host's mkfs.fat / mkfs.exfat make; skipped
+# without those tools.
+.PHONY: test-fatcheck
+test-fatcheck:
+	@mkdir -p build_host/tests
+	$(CC) -O2 -Wall -D_FILE_OFFSET_BITS=64 -I. tests/fatcheck_tests.c src/system/device/fatcheck.c \
+		-o build_host/tests/fatcheck_tests
+	./build_host/tests/fatcheck_tests
+
 .PHONY: check
-check: test-nowplaying test-arcade-contacts test-listening-stats test-smart-mix test-os-features test-bootmark
+check: test-nowplaying test-arcade-contacts test-listening-stats test-smart-mix test-os-features test-bootmark test-fatcheck
 	python3 ../scripts/check_languages.py
 	python3 -m unittest discover -s ../sonix-packer/tests
 

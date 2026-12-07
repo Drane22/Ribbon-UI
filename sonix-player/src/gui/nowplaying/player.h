@@ -190,4 +190,10 @@ bool player_statusbar_always(void);
 typedef void (*player_state_cb_t)(void);
 void player_register_state_cb(player_state_cb_t cb);
 
+// Output-synced VU / spectrum meter overlay on Now Playing cover art.
+bool player_vu_enabled(void);
+void player_vu_set(bool on);
+int player_vu_style(void);
+void player_vu_style_set(int style);
+
 #endif

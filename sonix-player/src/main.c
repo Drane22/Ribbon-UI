@@ -58,6 +58,7 @@
 #include "src/system/streaming/podcaststate.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/streaming/streamkeys.h"
+#include "src/system/lastfm/lastfm.h"
 #include "src/system/listenbrainz/listenbrainz.h"
 #include "src/system/library/library.h"
 #include "src/system/library/listeningstats.h"
@@ -2301,13 +2302,9 @@ int main(int argc, char **argv) {
 	// the update file's name, the converter's name and the serial number.
 	sysinfo_load();
 
-	// The streaming services' application keys, and Qobuz with them. Before
-	// the GUI builds its pages, because the Qobuz page is drawn one way or
-	// the other depending on whether the keys are there.
+	// Firmware/config streaming keys first; SD-card fallback loads right after
+	// system_start_services() mounts the card, before services and GUI init.
 	streamkeys_init();
-	qobuz_init();
-	tidal_init();
-	listenbrainz_init();
 
 	lv_init();
 
@@ -2402,6 +2399,16 @@ int main(int argc, char **argv) {
 
 	system_start_services(&system_cfg, post_gui_popup, NULL);
 	bootprogress_mark(BOOT_STEP_SERVICES);
+
+#ifdef HOST_BUILD
+	streamkeys_load_card(music_path);
+#else
+	streamkeys_load_card(storage_sd_root());
+#endif
+	qobuz_init();
+	tidal_init();
+	lastfm_init();
+	listenbrainz_init();
 
 #ifndef HOST_BUILD
 	logging_attach_sd(storage_sd_root());

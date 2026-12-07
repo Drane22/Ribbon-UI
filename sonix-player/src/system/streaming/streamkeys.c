@@ -23,6 +23,8 @@ static char tidal_client_id[64];
 static char tidal_client_secret[128];
 static char podcast_key[64];
 static char podcast_secret[128];
+static char lastfm_key[64];
+static char lastfm_secret[64];
 static char source_path[256];
 static bool loaded_any;
 
@@ -102,6 +104,14 @@ static void parse_line(char *line, char section[32]) {
 		} else if (strcmp(key, "api_secret") == 0) {
 			dest = podcast_secret;
 			dest_size = sizeof(podcast_secret);
+		}
+	} else if (strcmp(section, "lastfm") == 0) {
+		if (strcmp(key, "api_key") == 0) {
+			dest = lastfm_key;
+			dest_size = sizeof(lastfm_key);
+		} else if (strcmp(key, "api_secret") == 0) {
+			dest = lastfm_secret;
+			dest_size = sizeof(lastfm_secret);
 		}
 	} else if (strcmp(section, "tidal") == 0) {
 		if (strcmp(key, "client_id") == 0) {
@@ -238,6 +248,17 @@ static bool load(const char *path) {
 	return true;
 }
 
+static void found(const char *path) {
+	snprintf(source_path, sizeof(source_path), "%s", path);
+
+	// The log records that the keys are present, never their values.
+	printf("streamkeys: from %s -- Qobuz %s, Tidal %s, Podcast %s, Last.fm %s\n", path,
+		   qobuz_app_id[0] && qobuz_app_secret[0] ? "yes" : "no",
+		   tidal_client_id[0] && tidal_client_secret[0] ? "yes" : "no",
+		   podcast_key[0] && podcast_secret[0] ? "yes" : "no",
+		   lastfm_key[0] && lastfm_secret[0] ? "yes" : "no");
+}
+
 void streamkeys_init(void) {
 	const char *configured = config_get("streaming", "keys_file", NULL);
 	const char *path = NULL;
@@ -250,20 +271,24 @@ void streamkeys_init(void) {
 	}
 
 	if (!path) {
-		printf("streamkeys: no %s, Tidal, Qobuz, podcasts and Last.fm stay off\n",
+		printf("streamkeys: no %s, Tidal, Qobuz, podcasts and Last.fm stay off unless the card brings keys\n",
 			   configured && configured[0] ? configured : STREAMKEYS_PATH);
 		return;
 	}
+	found(path);
+}
 
-	snprintf(source_path, sizeof(source_path), "%s", path);
-
-	// The log records that the keys are present, never their values: the log
-	// lands on the card and from there goes to whoever asks for it about any
-	// problem at all.
-	printf("streamkeys: from %s -- Qobuz %s, Tidal %s, Podcast %s\n", path,
-		   qobuz_app_id[0] && qobuz_app_secret[0] ? "yes" : "no",
-		   tidal_client_id[0] && tidal_client_secret[0] ? "yes" : "no",
-		   podcast_key[0] && podcast_secret[0] ? "yes" : "no");
+bool streamkeys_load_card(const char *sd_root) {
+	if (source_path[0] || !sd_root || !sd_root[0]) {
+		return false;
+	}
+	char path[sizeof(source_path)];
+	int n = snprintf(path, sizeof(path), "%s/%s", sd_root, STREAMKEYS_CARD_FILE);
+	if (n < 0 || (size_t)n >= sizeof(path) || !load(path)) {
+		return false;
+	}
+	found(path);
+	return loaded_any;
 }
 
 static const char *or_null(const char *s) { return s[0] ? s : NULL; }
@@ -275,6 +300,8 @@ const char *streamkeys_tidal_client_secret(void) { return or_null(tidal_client_s
 
 const char *streamkeys_podcast_key(void) { return or_null(podcast_key); }
 const char *streamkeys_podcast_secret(void) { return or_null(podcast_secret); }
+const char *streamkeys_lastfm_key(void) { return or_null(lastfm_key); }
+const char *streamkeys_lastfm_secret(void) { return or_null(lastfm_secret); }
 
 
 const char *streamkeys_source(void) { return loaded_any ? source_path : NULL; }

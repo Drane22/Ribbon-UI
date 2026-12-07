@@ -426,6 +426,9 @@ typedef struct {
 	long long played_at; // seconds since the epoch, 0 when the clock was not set
 } library_history_item_t;
 
+// Returns how many times `path` has been played (0 if never or unindexed).
+long long library_track_plays(const char *path);
+
 // Adds an entry at the end, with the title and artist it is to be shown by.
 void library_history_add(const char *path, const char *name, const char *artist, long long played_at);
 

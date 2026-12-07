@@ -12,6 +12,11 @@
 //
 // The screen stays on while the card is open.
 
+#include <stdbool.h>
+
+// True when the battery is >= 30% or charging (or unreadable on host).
+bool fwupdate_battery_ok(void);
+
 void fwupdate_show(void);
 
 #endif /* FWUPDATE_H */

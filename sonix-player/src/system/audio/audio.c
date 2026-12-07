@@ -9,6 +9,8 @@
 #include "src/system/audio/swvolume.h"
 #include "src/system/audio/eq.h"
 #include "src/system/audio/decimate.h"
+#include "src/system/audio/levelmeter.h"
+#include "src/system/audio/resample.h"
 #include "src/system/core/config.h"
 #include "src/system/device/power.h"
 #include "src/system/core/utils.h"
@@ -2416,6 +2418,28 @@ static int pcm_wait_or_wake(snd_pcm_t *pcm, int timeout_ms) {
 	return (revents & POLLOUT) ? 1 : 0;
 }
 
+// The Bluetooth resampler of a track whose PCM was held for gapless, waiting
+// for the next track to take it with the PCM (play_decoded_file). Audio thread
+// only.
+static resampler_t carried_resamp;
+static bool carried_resamp_on;
+
+static void level_tap(snd_pcm_t *pcm, const void *buf, size_t frames, int channels, int rate, int bits,
+					  bool not_levels, bool ahead) {
+	if (not_levels || rate <= 0) {
+		return;
+	}
+	snd_pcm_sframes_t waiting = 0;
+	unsigned latency_ms = 0;
+	if (pcm && snd_pcm_delay(pcm, &waiting) == 0 && waiting > 0) {
+		latency_ms = (unsigned)((long long)waiting * 1000 / rate);
+	}
+	if (ahead) {
+		latency_ms += (unsigned)((long long)frames * 1000 / rate);
+	}
+	levelmeter_feed(buf, frames, channels, rate, bits, latency_ms);
+}
+
 static snd_pcm_sframes_t pcm_write_recover(snd_pcm_t **pcm, const void *buf, snd_pcm_uframes_t frames, int channels,
 										   int rate, int bits, snd_pcm_uframes_t *period) {
 	for (int attempt = 0; attempt < 8; attempt++) {
@@ -2468,6 +2492,9 @@ static snd_pcm_sframes_t pcm_write_recover(snd_pcm_t **pcm, const void *buf, snd
 		}
 		if (written >= 0) {
 			sample_music_envelope(buf, (size_t)written, channels, bits, stream_dsd_multiple > 0);
+			if (levelmeter_wanted()) {
+				level_tap(*pcm, buf, (size_t)written, channels, rate, bits, stream_dsd_multiple > 0, false);
+			}
 			playback_wrote(*pcm, (snd_pcm_uframes_t)written);
 			return written;
 		}
@@ -3325,6 +3352,28 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 				sample_rate, decim_factor, out_rate);
 	}
 
+	// Cross-family Bluetooth resampling (44.1 <-> 48 kHz) via Kaiser-windowed
+	// sinc filter so alsa-lib's linear plug interpolator is bypassed.
+	resampler_t bt_resamp;
+	memset(&bt_resamp, 0, sizeof(bt_resamp));
+	bool bt_resamp_on = false;
+	int pcm_rate = out_rate;
+	int pcm_bits = out_bits;
+	if (!passthrough && output_is_bluetooth() && !config_get_int("bluetooth", "follow_track_rate", 0) &&
+		resample_quality_wanted() && channels >= 1 && channels <= RESAMPLE_CHANNELS_MAX) {
+		int sink = (int)bluetooth_sink_rate();
+		if (sink && sink != out_rate && resample_supported(out_rate, sink) &&
+			resample_init(&bt_resamp, out_rate, sink, channels) == 0) {
+			bt_resamp_on = true;
+			pcm_rate = sink;
+			pcm_bits = 32;
+			fprintf(stderr, "audio: resampling %d Hz -> %d Hz for Bluetooth via Kaiser sinc\n", out_rate, pcm_rate);
+		}
+	}
+	int32_t *resamp_wide = NULL;
+	int32_t *resamp_out = NULL;
+	size_t resamp_room = 0;
+
 	pthread_mutex_lock(&audio_mutex);
 	progress_total_secs = (double)total_frames / sample_rate;
 	progress_current_secs = opening_position();
@@ -3363,28 +3412,50 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	// The previous track's PCM, if it stayed open and suits this one too: that
 	// is the whole of gapless. Never for DoP -- see the comment above
 	// gapless_release().
-	snd_pcm_t *pcm_handle = passthrough ? NULL : gapless_take(channels, out_rate, out_bits, &period_size);
+	snd_pcm_t *pcm_handle = passthrough ? NULL : gapless_take(channels, pcm_rate, pcm_bits, &period_size);
 	playback_follow(pcm_handle);
+	// The resampler the last track left with its PCM. When the PCM is reused
+	// and the conversion is the same, the filter carries on from where it
+	// was: its delay line holds the last few input samples of that track,
+	// which have not been heard yet, and a fresh one starting from zeros
+	// would drop them and click at the join. Otherwise it is let go.
+	if (carried_resamp_on) {
+		if (pcm_handle && bt_resamp_on && carried_resamp.l == bt_resamp.l && carried_resamp.m == bt_resamp.m &&
+			carried_resamp.channels == bt_resamp.channels) {
+			resample_close(&bt_resamp);
+			bt_resamp = carried_resamp;
+		} else {
+			resample_close(&carried_resamp);
+		}
+		memset(&carried_resamp, 0, sizeof(carried_resamp));
+		carried_resamp_on = false;
+	}
 	if (pcm_handle) {
 		pcm_device_open = true;
 	} else {
-		pcm_handle = open_pcm_device(channels, out_rate, out_bits, &period_size);
+		pcm_handle = open_pcm_device(channels, pcm_rate, pcm_bits, &period_size);
 	}
-	if (!pcm_handle && out_bits == 32 && !passthrough && last_open_err == -ENOMEM) {
+	if (!pcm_handle && pcm_bits == 32 && !passthrough && last_open_err == -ENOMEM) {
 		// Not the device refusing S32: the driver found no memory even for the
 		// smallest buffer. Another open straight away, in any format, asks the
 		// same exhausted kernel for more.
 		fprintf(stderr, "audio: not retried at 16 bit -- the driver is out of memory, not the format refused\n");
-	} else if (!pcm_handle && out_bits == 32 && !passthrough) {
+	} else if (!pcm_handle && pcm_bits == 32 && !passthrough) {
 		// If this output cannot do S32 for some reason, 16-bit playback still
 		// beats silence. Not for DoP: sixteen bits cannot carry a marker byte
 		// and a twenty-four bit payload, so half a DoP stream is not quieter
 		// DSD, it is noise.
 		fprintf(stderr, "Audio: S32 open failed, falling back to 16-bit\n");
+		if (bt_resamp_on) {
+			resample_close(&bt_resamp);
+			bt_resamp_on = false;
+		}
 		out_bits = 16;
+		pcm_bits = 16;
 		// The decimator is S32 only.
 		decim_factor = 1;
 		out_rate = sample_rate;
+		pcm_rate = sample_rate;
 		pcm_handle = open_pcm_device(channels, sample_rate, out_bits, &period_size);
 	}
 	if (!pcm_handle && passthrough) {
@@ -3395,6 +3466,9 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		fprintf(stderr, "audio: DoP at %d Hz refused by this output; the track cannot play\n", sample_rate);
 	}
 	if (!pcm_handle) {
+		if (bt_resamp_on) {
+			resample_close(&bt_resamp);
+		}
 		set_dac_dop(0);
 		decoder_close(dec);
 		pthread_mutex_lock(&audio_mutex);
@@ -3416,6 +3490,9 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	void *buffer = malloc(chunk_frames * frame_bytes);
 	if (!buffer) {
 		fprintf(stderr, "Audio: Out of memory for period buffer\n");
+		if (bt_resamp_on) {
+			resample_close(&bt_resamp);
+		}
 		snd_pcm_close(pcm_handle);
 		set_dac_dop(0);
 		decoder_close(dec);
@@ -3536,6 +3613,9 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			if (decim_factor > 1) {
 				decimate_reset(&decim);
 			}
+			if (bt_resamp_on) {
+				resample_reset(&bt_resamp);
+			}
 
 			// And the starvation flag recorded before the seek: it belonged to
 			// the old position (growfile_seek already clears it; this is the
@@ -3565,7 +3645,11 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			pthread_mutex_unlock(&audio_mutex);
 
 			if (entering) {
-				int64_t rewind_bytes = pause_stop_stream(pcm_handle, frame_bytes) * decim_factor;
+				int pcm_frame_bytes = channels * (pcm_bits / 8);
+				int64_t rewind_pcm_bytes = pause_stop_stream(pcm_handle, pcm_frame_bytes);
+				int64_t rewind_bytes = bt_resamp_on
+					? (int64_t)((double)(rewind_pcm_bytes / pcm_frame_bytes) * ((double)out_rate / (double)pcm_rate)) * frame_bytes * decim_factor
+					: rewind_pcm_bytes * decim_factor;
 				if (rewind_bytes > 0) {
 					// The frames still queued were never heard: put the decoder
 					// back over them so resuming carries on from where the
@@ -3576,6 +3660,9 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 					if (decoder_seek_to_frame(dec, resume_frame)) {
 						if (decim_factor > 1) {
 							decimate_reset(&decim);
+						}
+						if (bt_resamp_on) {
+							resample_reset(&bt_resamp);
 						}
 						bytes_played = (int64_t)(resume_frame * frame_bytes);
 						pthread_mutex_lock(&audio_mutex);
@@ -3646,7 +3733,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 				auto_set_output();
 				{
 					snd_pcm_uframes_t new_period = period_size;
-					pcm_handle = open_pcm_device(channels, out_rate, out_bits, &new_period);
+					pcm_handle = open_pcm_device(channels, pcm_rate, pcm_bits, &new_period);
 					if (!pcm_handle) {
 						fprintf(stderr, "Audio: cannot reopen the device after a pause\n");
 						audio_command = AUDIO_CMD_STOP;
@@ -3903,9 +3990,39 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			}
 		}
 
+		const void *write_buf = buffer;
+		snd_pcm_uframes_t write_frames = frames_read;
+		if (bt_resamp_on && frames_read > 0) {
+			if (frames_read > resamp_room) {
+				size_t out_max = (size_t)resample_out_max(&bt_resamp, (int)frames_read) * (size_t)channels;
+				int32_t *nw = out_bits == 16 ? realloc(resamp_wide, (size_t)frames_read * (size_t)channels * sizeof(int32_t)) : resamp_wide;
+				int32_t *no = realloc(resamp_out, out_max * sizeof(int32_t));
+				if ((out_bits == 16 && !nw) || !no) {
+					if (nw) resamp_wide = nw;
+					if (no) resamp_out = no;
+					continue;
+				}
+				resamp_wide = nw;
+				resamp_out = no;
+				resamp_room = frames_read;
+			}
+			const int32_t *src32 = (const int32_t *)buffer;
+			if (out_bits == 16) {
+				const short *src16 = (const short *)buffer;
+				size_t samples = (size_t)frames_read * (size_t)channels;
+				for (size_t i = 0; i < samples; i++) {
+					resamp_wide[i] = (int32_t)src16[i] * 65536;
+				}
+				src32 = resamp_wide;
+			}
+			write_frames = (snd_pcm_uframes_t)resample_s32(&bt_resamp, src32, (int)frames_read, resamp_out);
+			write_buf = resamp_out;
+		}
+
 		health_lap(&health, STAGE_EFFECTS);
-		snd_pcm_sframes_t written =
-			pcm_write_recover(&pcm_handle, buffer, frames_read, channels, out_rate, out_bits, &period_size);
+		snd_pcm_sframes_t written = write_frames > 0
+			? pcm_write_recover(&pcm_handle, write_buf, write_frames, channels, pcm_rate, pcm_bits, &period_size)
+			: 0;
 		health_lap(&health, STAGE_WRITE);
 
 		if (written == -EINTR) {
@@ -3928,16 +4045,16 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		}
 
 		bt_seek_probe_report(pcm_handle);
-		bt_start_probe_note(pcm_handle, written, out_rate);
+		bt_start_probe_note(pcm_handle, written, pcm_rate);
 
 		// The position moves by INPUT frames: at 1.5x, one period written to
 		// the card is a period and a half of the book. Scaled by how much of
 		// the block the card actually took, for the rare partial write.
-		if (frames_read > 0) {
-			bytes_played += (int64_t)((double)written * frame_bytes * (double)input_frames / (double)frames_read);
+		if (write_frames > 0) {
+			bytes_played += (int64_t)((double)written * frame_bytes * (double)input_frames / (double)write_frames);
 		}
-		health_tick(&health, sample_rate, out_rate, source_bits);
-		host_pace(written, out_rate);
+		health_tick(&health, sample_rate, pcm_rate, source_bits);
+		host_pace(written, pcm_rate);
 		pthread_mutex_lock(&audio_mutex);
 		report_position((double)bytes_played / bytes_per_sec);
 		pthread_mutex_unlock(&audio_mutex);
@@ -3956,8 +4073,13 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	bool keep_open = pcm_handle && gapless_enabled && played_to_the_end && !is_paused && !passthrough &&
 					 (!pcm_is_bluetooth(pcm_handle) || bt_hold_usable(pcm_handle));
 	if (keep_open) {
-		gapless_hold(pcm_handle, channels, out_rate, out_bits, period_size);
+		gapless_hold(pcm_handle, channels, pcm_rate, pcm_bits, period_size);
 		pcm_handle = NULL;
+		if (bt_resamp_on) {
+			carried_resamp = bt_resamp;
+			carried_resamp_on = true;
+			bt_resamp_on = false; // handed on, not closed below
+		}
 	}
 
 	if (pcm_handle) {
@@ -4013,6 +4135,11 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	if (!keep_open) {
 		set_dac_dop(0);
 	}
+	if (bt_resamp_on) {
+		resample_close(&bt_resamp);
+	}
+	free(resamp_wide);
+	free(resamp_out);
 	free(buffer);
 	speed_close(stretch);
 	decoder_close(dec);
@@ -4909,6 +5036,10 @@ int audio_external_write(const void *frames, int count) {
 	if (!external_follow_output()) {
 		pthread_mutex_unlock(&external_lock);
 		return 0;
+	}
+
+	if (levelmeter_wanted()) {
+		level_tap(external_pcm, frames, (size_t)count, external_channels, external_rate, external_bits, false, true);
 	}
 
 	int written = 0;

@@ -1,6 +1,7 @@
 #include "fwupdate.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "lvgl/lvgl.h"
@@ -13,6 +14,7 @@
 #include "src/system/device/ota.h"
 #include "src/system/device/power.h"
 #include "src/system/device/sysinfo.h"
+#include "src/system/device/system.h"
 
 #define CARD_W 420
 #define BUTTON_H 64
@@ -28,6 +30,19 @@
 
 // Between "Installing..." being drawn and the screen fading out.
 #define INSTALL_DELAY_MS 600
+
+#define MIN_BATTERY_PERCENT 30
+
+// Refuse to flash when battery is below 30% and unplugged. An unreadable
+// gauge (e.g. host simulator returning "!!") is allowed through.
+bool fwupdate_battery_ok(void) {
+	char *percent_text = read_battery_percent();
+	int percent = 100;
+	if (percent_text && percent_text[0] >= '0' && percent_text[0] <= '9') {
+		percent = atoi(percent_text);
+	}
+	return percent >= MIN_BATTERY_PERCENT || read_battery_charging();
+}
 
 typedef void (*action_fn)(void);
 
@@ -506,6 +521,10 @@ static void show_downloading(void) {
 }
 
 static void download_clicked(void) {
+	if (!fwupdate_battery_ok()) {
+		show_notice(tr("system_battery_warning"));
+		return;
+	}
 	if (!ota_download_start()) {
 		show_notice(tr("system_update_busy"));
 		return;
@@ -543,6 +562,10 @@ static void show_release(void) {
 
 static void install_cb(lv_timer_t *timer) {
 	(void)timer;
+	if (!fwupdate_battery_ok()) {
+		show_notice(tr("system_battery_warning"));
+		return;
+	}
 	if (firmware_update_start()) close_card();
 	else show_notice(tr("system_update_corrupt"));
 }
@@ -578,6 +601,10 @@ static void check_finished(ota_result_t r) {
 }
 
 static void verify_from_card(void) {
+	if (!fwupdate_battery_ok()) {
+		show_notice(tr("system_battery_warning"));
+		return;
+	}
 	char path[512];
 	if (!firmware_update_file_find(path, sizeof(path))) {
 		show_notice(tr("system_update_file_missing"));

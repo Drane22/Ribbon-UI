@@ -1149,15 +1149,36 @@ static void row_update_detail(panel_t *p, row_t *row, int index, const char *pat
 		(!artist[0] || strcasecmp(artist, p->album_artist) == 0)) {
 		artist = NULL;
 	}
-	if (artist) {
-		lv_label_set_text(row->artist, artist);
+	char detail_buf[192];
+	const char *sub = artist;
+	if (p->kind == LIBRARY_LIST_MOST_PLAYED && path && path[0]) {
+		long long plays = library_track_plays(path);
+		if (plays > 0) {
+			char plays_txt[64];
+			if (plays == 1) {
+				snprintf(plays_txt, sizeof(plays_txt), "%s", tr("stats_plays_one"));
+			} else {
+				char num[32];
+				snprintf(num, sizeof(num), "%lld", plays);
+				snprintf(plays_txt, sizeof(plays_txt), tr("stats_plays_many"), num);
+			}
+			if (artist && artist[0]) {
+				snprintf(detail_buf, sizeof(detail_buf), "%s · %s", artist, plays_txt);
+			} else {
+				snprintf(detail_buf, sizeof(detail_buf), "%s", plays_txt);
+			}
+			sub = detail_buf;
+		}
+	}
+	if (sub && sub[0]) {
+		lv_label_set_text(row->artist, sub);
 		lv_obj_set_hidden(row->artist, false);
 	} else {
 		lv_obj_set_hidden(row->artist, true);
 	}
 
 	bool badge = row->quality && !lv_obj_is_hidden(row->quality);
-	if (badge || artist) {
+	if (badge || (sub && sub[0])) {
 		lv_obj_set_hidden(row->detail, false);
 	} else {
 		lv_obj_set_hidden(row->detail, true);

@@ -21,6 +21,7 @@
 #include "src/system/core/lang.h"
 #include "src/system/net/tls.h"
 #include "src/system/streaming/onair.h"
+#include "src/system/streaming/radio_volume.h"
 #include "src/system/streaming/radioflac.h"
 #include "src/system/playback/playhistory.h"
 #include "src/system/core/utils.h"
@@ -161,6 +162,18 @@ static unsigned hex4(const char *p) {
 	return v;
 }
 
+// True when four hex digits start at p. Stops at the first byte that is not
+// one, so it never reads past the end of the string.
+static bool is_hex4(const char *p) {
+	for (int i = 0; i < 4; i++) {
+		char c = p[i];
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 // Unescapes a JSON string literal (from the opening quote) into out.
 static void unescape_into(const char *p, char *out, size_t out_size) {
 	size_t o = 0;
@@ -190,11 +203,15 @@ static void unescape_into(const char *p, char *out, size_t out_size) {
 			p++;
 			break;
 		case 'u': {
+			if (!is_hex4(p + 1)) {
+				p++;
+				break;
+			}
 			unsigned cp = hex4(p + 1);
 			p += 5;
 			// A surrogate pair is two escapes; join them or the name comes
 			// out as two replacement characters.
-			if (cp >= 0xD800 && cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u') {
+			if (cp >= 0xD800 && cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u' && is_hex4(p + 2)) {
 				unsigned low = hex4(p + 2);
 				if (low >= 0xDC00 && low <= 0xDFFF) {
 					cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
@@ -819,6 +836,24 @@ static const char *const STORE_SCHEMA[] = {
 	"CREATE INDEX IF NOT EXISTS RECENT_PLAYED ON RECENT(played DESC)",
 };
 
+// The uuid of a radio.txt station: "txt:" and its address, and for an address
+// longer than thirty characters the first twenty-one of it and an FNV-1a hash
+// of the whole, so two streams of one host stay apart. Builds before that cut
+// every address at thirty characters; store_migrate_custom_uuids() moves the
+// rows they saved over to this form.
+#define CUSTOM_UUID_LEGACY_CHARS 30
+static void custom_uuid(const char *url, char *out, size_t size) {
+	if (strlen(url) <= CUSTOM_UUID_LEGACY_CHARS) {
+		snprintf(out, size, "txt:%s", url);
+		return;
+	}
+	uint32_t h = 2166136261u;
+	for (const unsigned char *c = (const unsigned char *)url; *c; c++) {
+		h = (h ^ *c) * 16777619u;
+	}
+	snprintf(out, size, "txt:%.21s#%08x", url, (unsigned)h);
+}
+
 static bool store_exec(const char *sql) {
 	if (!store) {
 		return false;
@@ -830,6 +865,50 @@ static bool store_exec(const char *sql) {
 		return false;
 	}
 	return true;
+}
+
+// Favourites and recent rows saved by a build that cut a long radio.txt
+// address at thirty characters, given the uuid custom_uuid() makes now, so
+// they still match the station they were saved from. Under store_lock.
+static void store_migrate_custom_uuids(void) {
+	static const char *const tables[] = {"FAVOURITES", "RECENT"};
+	for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++) {
+		enum { MAX_ROWS = 64 };
+		char olds[MAX_ROWS][40];
+		char news[MAX_ROWS][40];
+		int rows = 0;
+		char sql[160];
+		snprintf(sql, sizeof(sql), "SELECT uuid,url FROM %s WHERE uuid LIKE 'txt:%%' AND instr(uuid,'#')=0", tables[t]);
+		sqlite3_stmt *stmt = NULL;
+		if (sqlite3_prepare_v2(store, sql, -1, &stmt, NULL) != SQLITE_OK) {
+			continue;
+		}
+		while (rows < MAX_ROWS && sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *uuid = (const char *)sqlite3_column_text(stmt, 0);
+			const char *url = (const char *)sqlite3_column_text(stmt, 1);
+			if (!uuid || !url || strlen(url) <= CUSTOM_UUID_LEGACY_CHARS ||
+				strlen(uuid) != 4 + CUSTOM_UUID_LEGACY_CHARS ||
+				strncmp(uuid + 4, url, CUSTOM_UUID_LEGACY_CHARS) != 0) {
+				continue;
+			}
+			snprintf(olds[rows], sizeof(olds[rows]), "%s", uuid);
+			custom_uuid(url, news[rows], sizeof(news[rows]));
+			rows++;
+		}
+		sqlite3_finalize(stmt);
+		snprintf(sql, sizeof(sql), "UPDATE OR IGNORE %s SET uuid=?1 WHERE uuid=?2", tables[t]);
+		for (int i = 0; i < rows; i++) {
+			if (sqlite3_prepare_v2(store, sql, -1, &stmt, NULL) != SQLITE_OK) {
+				break;
+			}
+			sqlite3_bind_text(stmt, 1, news[i], -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(stmt, 2, olds[i], -1, SQLITE_TRANSIENT);
+			if (sqlite3_step(stmt) == SQLITE_DONE) {
+				printf("radio: %s row moved to the new radio.txt uuid\n", tables[t]);
+			}
+			sqlite3_finalize(stmt);
+		}
+	}
 }
 
 // Where radio.txt is looked for. Kept from the same call that opens the
@@ -872,6 +951,7 @@ bool radio_store_open(const char *sd_root) {
 	for (size_t i = 0; i < sizeof(STORE_SCHEMA) / sizeof(STORE_SCHEMA[0]); i++) {
 		store_exec(STORE_SCHEMA[i]);
 	}
+	store_migrate_custom_uuids();
 
 	snprintf(store_path, sizeof(store_path), "%s", path);
 	file_identity_read(path, &store_identity);
@@ -1163,7 +1243,9 @@ static custom_line_t custom_parse_line(char *line, radio_station_t *out, char *h
 	// A uuid of its own so the favourites and the recent list can tell one of
 	// these from a station off the directory, and from each other. The line's
 	// address is what makes it that station.
-	snprintf(out->uuid, sizeof(out->uuid), "txt:%.30s", url);
+	// Thirty characters of it are not enough to tell two streams of one host
+	// apart, so a longer address ends in a hash of the whole of it.
+	custom_uuid(url, out->uuid, sizeof(out->uuid));
 	return CUSTOM_LINE_STATION;
 }
 
@@ -2130,9 +2212,11 @@ static bool radio_push_pcm(radio_out_t *out, short *pcm, short *stereo, int fram
 			stereo[2 * i + 1] = pcm[i];
 		}
 		eq_process(stereo, frames, 2, rate);
+		radio_volume_apply(stereo, frames, 16);
 		audio_external_write(stereo, frames);
 	} else if (channels == 2) {
 		eq_process(pcm, frames, 2, rate);
+		radio_volume_apply(pcm, frames, 16);
 		audio_external_write(pcm, frames);
 	} else {
 		// More than two channels, which on a radio station is AAC carrying 5.1.
@@ -2151,6 +2235,7 @@ static bool radio_push_pcm(radio_out_t *out, short *pcm, short *stereo, int fram
 			stereo[2 * i + 1] = (short)(right / pairs);
 		}
 		eq_process(stereo, frames, 2, rate);
+		radio_volume_apply(stereo, frames, 16);
 		audio_external_write(stereo, frames);
 	}
 	return true;
@@ -2209,6 +2294,7 @@ static bool radio_push_pcm32(radio_out_t *out, int32_t *pcm, int32_t *stereo, in
 		frames_out = stereo;
 	}
 	eq_process_s32(frames_out, frames, 2, rate);
+	radio_volume_apply(frames_out, frames, 32);
 	audio_external_write(frames_out, frames);
 	return true;
 }
