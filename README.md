@@ -14,6 +14,16 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 </tr>
 </table>
 
+## What's new in v1.4.6
+
+- **Artist from Now Playing.** Tap the artist's name to open their page. Back returns to the player.
+- **Swipe back.** Swipe right anywhere below the cover to return to Home.
+- **Cleaner player.** The Up Next line under the controls is gone. Swipe the cover to see the next track.
+- **Faster lock.** The power key turns the screen off at once, and quick presses no longer queue up.
+- **Bigger artwork.** The cover on the lockscreen and the desk clock is 20% larger.
+- **Settings in one place.** Settings now opens every option, grouped as Personal, Audio (**Sound** and **Music & library**), Connections, Controls and Device. Last.fm and ListenBrainz share a **Scrobbling** page, and a dot on **System** shows when an update is available.
+- **Readable updates.** The update screen shows a short summary of each release.
+
 ## What's new in v1.4.5
 
 <table>
@@ -128,7 +138,7 @@ Run these commands from the repository root. The first build fetches LVGL 9.6.0.
 ./run-simulator.sh r3
 ```
 
-The launcher uses `.sim-data/sd/` as the card and `.sim-data/sonix.conf` for settings. Put audio and sidecar artwork in the card folder, then browse to a track or scan it in Settings → Music. To use an existing library, run `SONIX_SD_ROOT=/path/to/music ./run-simulator.sh r1`. The mouse acts as a finger. The keyboard maps `p` to power, `n` to play/pause and `u` / `i` to volume.
+The launcher uses `.sim-data/sd/` as the card and `.sim-data/sonix.conf` for settings. Put audio and sidecar artwork in the card folder, then browse to a track or scan it in Settings → Music & library. To use an existing library, run `SONIX_SD_ROOT=/path/to/music ./run-simulator.sh r1`. The mouse acts as a finger. The keyboard maps `p` to power, `n` to play/pause and `u` / `i` to volume.
 
 The launcher selects the **panel size**. Model-specific behaviour such as button mappings comes from `usr/resource/sonix/components/system-info.json`. For a model-specific resource tree, copy `usr/resource/` from its packer overlay into `sonix-player/usr/resource/`. The launcher points to the bundled translations automatically.
 
