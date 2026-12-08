@@ -21,9 +21,4 @@ void upnext_poll(void);
 bool upnext_get_adjacent(int dir, char *path_out, size_t path_sz, char *title_out, size_t title_sz,
 						 char *artist_out, size_t artist_sz);
 
-// Fills resolved title and artist for the upcoming auto-advance track (for the
-// compact unobtrusive Up Next label). Returns false when unavailable or when
-// streaming/podcast metadata has not arrived yet.
-bool upnext_get_auto(char *title_out, size_t title_sz, char *artist_out, size_t artist_sz, bool *is_repeat_one);
-
 #endif /* UPNEXT_H */

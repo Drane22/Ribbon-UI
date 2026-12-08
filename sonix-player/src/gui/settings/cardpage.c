@@ -418,7 +418,7 @@ static lv_obj_t *note(lv_obj_t *parent, const char *key) {
 }
 
 void cardpage_init(gui_config_t *cfg) {
-	lv_obj_t *container = settingsrow_page(cardpage_screen, cfg, "system_sd_card");
+	lv_obj_t *container = settingsrow_page(cardpage_screen, cfg, "settings_storage");
 
 	info_row(container, "cardpage_used", &used_value);
 	info_row(container, "cardpage_free", &free_value);

@@ -7,7 +7,10 @@
 
 // Settings that belong to the music library rather than to the device: reached
 // from the icon in the corner of the Music page, opposite the back button.
+// Music & library, and Sound: both built by musicsettings_init(), both reached
+// from Settings, the first also from the Music app's gear.
 extern lv_obj_t *musicsettings_screen;
+extern lv_obj_t *soundsettings_screen;
 
 void musicsettings_init(gui_config_t *cfg);
 

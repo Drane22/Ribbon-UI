@@ -84,4 +84,7 @@ bool ota_busy(void);
 // The version installed, as system-info.json gives it; "" when unknown.
 const char *ota_installed_version(void);
 
+// The "owner/name" repository releases are taken from.
+const char *ota_repo(void);
+
 #endif /* OTA_H */

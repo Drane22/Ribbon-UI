@@ -274,8 +274,6 @@ static lv_obj_t *shortcuts_row;
 static lv_obj_t *lyrics_shortcut_btn;
 static lv_obj_t *lyrics_shortcut_icon;
 static lv_obj_t *lyrics_shortcut_label;
-static lv_obj_t *upnext_bearing_btn;
-static lv_obj_t *upnext_bearing_label;
 static lv_obj_t *queue_shortcut_btn;
 static lv_obj_t *queue_shortcut_icon;
 static lv_obj_t *queue_shortcut_label;
@@ -2495,7 +2493,17 @@ static void artist_label_click_cb(lv_event_t *e) {
 	if (state.live || !state.metadata.artist[0]) {
 		return;
 	}
+	// The same way out as the menu's "Go to album": the sheet steps aside so
+	// the artist's page is the one in front, its chevron in the page's own
+	// top bar, and backing out of it brings the player back.
+	player_sheet_close(false);
 	medialist_open_artist(state.metadata.artist);
+	if (!medialist_step_back_to_player()) {
+		lv_obj_t *shown = lv_screen_active();
+		if (shown == medialist_albums_screen || shown == medialist_tracks_screen) {
+			switcher_set_player_return(shown);
+		}
+	}
 }
 
 static void fav_btn_event_cb(lv_event_t *e) {
@@ -2759,23 +2767,6 @@ static void update_queue_and_shortcuts(void) {
 		lv_obj_set_style_image_recolor_opa(queue_shortcut_icon, LV_OPA_COVER, 0);
 		lv_obj_set_style_text_color(queue_shortcut_label, pal_cur.text_secondary, 0);
 		lv_obj_set_hidden(queue_shortcut_btn, live_mode || audiobook_mode || dlna_owns_playback());
-	}
-
-	// Compact unobtrusive Up Next one-line bearing in center of bottom strip
-	if (upnext_bearing_btn && upnext_bearing_label) {
-		char next_title[256] = "";
-		bool rep_one = false;
-		if (!live_mode && !audiobook_mode && lyrics_state == LYRICS_VIEW_NONE &&
-			upnext_get_auto(next_title, sizeof(next_title), NULL, 0, &rep_one) && next_title[0] && !rep_one) {
-			char bearing[300];
-			snprintf(bearing, sizeof(bearing), "%s · %s", tr("up_next"), next_title);
-			set_label_text_if_changed(upnext_bearing_label, bearing);
-			lv_obj_set_style_text_color(upnext_bearing_label, pal_cur.text_secondary, 0);
-			lv_obj_set_style_text_opa(upnext_bearing_label, LV_OPA_70, 0);
-			lv_obj_set_hidden(upnext_bearing_btn, false);
-		} else {
-			lv_obj_set_hidden(upnext_bearing_btn, true);
-		}
 	}
 }
 
@@ -4772,6 +4763,13 @@ static void sheet_drag_cb(lv_event_t *e) {
 				dragging = false;
 				return;
 			}
+			// Each surface moves the sheet one way only: a page pulls it in
+			// leftwards, the player sends it off rightwards. The other way is
+			// not a sheet gesture at all, and must not swallow the tap.
+			if (opening ? dx >= DRAG_COMMIT_PX : dx <= -DRAG_COMMIT_PX) {
+				dragging = false;
+				return;
+			}
 			if (LV_ABS(dx) < DRAG_COMMIT_PX || LV_ABS(dx) < 2 * LV_ABS(dy)) {
 				return;
 			}
@@ -5362,24 +5360,6 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_clickable(lyrics_shortcut_label, false);
 	lv_obj_set_event_bubble(lyrics_shortcut_label, true);
 
-	upnext_bearing_btn = lv_btn_create(shortcuts_row);
-	lv_obj_remove_style_all(upnext_bearing_btn);
-	lv_obj_set_size(upnext_bearing_btn, 212, 34);
-	lv_obj_align(upnext_bearing_btn, LV_ALIGN_CENTER, 0, 0);
-	lv_obj_add_event_cb(upnext_bearing_btn, open_queue_btn_cb, LV_EVENT_CLICKED, NULL);
-	lv_obj_set_hidden(upnext_bearing_btn, true);
-
-	upnext_bearing_label = lv_label_create(upnext_bearing_btn);
-	lv_label_set_text(upnext_bearing_label, "");
-	lv_label_set_long_mode(upnext_bearing_label, LV_LABEL_LONG_DOT);
-	lv_obj_set_width(upnext_bearing_label, 208);
-	lv_obj_set_height(upnext_bearing_label, lv_font_get_line_height(&font_ui_14));
-	lv_obj_set_style_text_align(upnext_bearing_label, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_set_style_text_font(upnext_bearing_label, &font_ui_14, 0);
-	lv_obj_center(upnext_bearing_label);
-	lv_obj_set_clickable(upnext_bearing_label, false);
-	lv_obj_set_event_bubble(upnext_bearing_label, true);
-
 	queue_shortcut_btn = lv_btn_create(shortcuts_row);
 	lv_obj_remove_style_all(queue_shortcut_btn);
 	lv_obj_set_size(queue_shortcut_btn, LV_SIZE_CONTENT, 36);
@@ -5614,6 +5594,23 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_add_event_cb(panel_edge, panel_edge_drag_cb, LV_EVENT_RELEASED, NULL);
 	lv_obj_add_event_cb(panel_edge, panel_edge_drag_cb, LV_EVENT_PRESS_LOST, NULL);
 	lv_obj_move_foreground(panel_edge);
+
+	// A rightward swipe sends the player back to the page it came over -- the
+	// mirror of the leftward swipe that brought it in. Not over the sleeve,
+	// whose sideways swipe changes track, nor the progress bar, which seeks.
+	// The buttons carry it too so a swipe can start anywhere below the cover;
+	// each one ignores the tap that ends a drag.
+	player_sheet_attach_drag(player_screen, false);
+	player_sheet_attach_drag(song_title_label, false);
+	player_sheet_attach_drag(song_artist_label, false);
+	player_sheet_attach_drag(fav_btn_obj, false);
+	lv_obj_t *const swipe_rows[] = {controls_row, shortcuts_row};
+	for (size_t r = 0; r < sizeof(swipe_rows) / sizeof(swipe_rows[0]); r++) {
+		uint32_t n = lv_obj_get_child_count(swipe_rows[r]);
+		for (uint32_t i = 0; i < n; i++) {
+			player_sheet_attach_drag(lv_obj_get_child(swipe_rows[r], (int32_t)i), false);
+		}
+	}
 
 	// Timers & Observers
 	smooth_timer = lv_timer_create(smooth_timer_cb, SMOOTH_PERIOD_MS, NULL);

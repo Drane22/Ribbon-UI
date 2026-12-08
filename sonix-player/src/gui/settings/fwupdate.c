@@ -12,9 +12,11 @@
 #include "src/system/core/lang.h"
 #include "src/system/device/firmware.h"
 #include "src/system/device/ota.h"
+#include "src/system/device/otanotes.h"
 #include "src/system/device/power.h"
 #include "src/system/device/sysinfo.h"
 #include "src/system/device/system.h"
+#include "src/system/net/wifi.h"
 
 #define CARD_W 420
 #define BUTTON_H 64
@@ -64,6 +66,7 @@ static bool holding_screen;
 static enum { PHASE_NONE, PHASE_CHECK, PHASE_DOWNLOAD, PHASE_VERIFY } phase;
 
 static char notes_line[4096];
+static char notes_digest[2048];
 
 // ---------------------------------------------------------------------------
 // the card
@@ -552,7 +555,16 @@ static void show_release(void) {
 
 	layout(PRODUCT_NAME, message, true, false);
 
-	render_notes(rel->notes);
+	// A short digest of the notes, not the GitHub page itself: that one is
+	// written for a browser, with image tables and long paragraphs.
+	ota_notes_digest(rel->notes, notes_digest, sizeof(notes_digest));
+	render_notes(notes_digest);
+	char more[192];
+	snprintf(more, sizeof(more), tr("system_update_full_notes"), ota_repo());
+	lv_obj_t *more_label = notes_text_label(notes_content, more, &font_ui_16);
+	lv_obj_set_width(more_label, lv_pct(100));
+	lv_obj_set_style_margin_top(more_label, NOTES_GAP, 0);
+	lv_obj_set_style_text_opa(more_label, LV_OPA_70, 0);
 	fit_notes();
 
 	set_button(0, "system_update", true, download_clicked);
@@ -577,8 +589,91 @@ static void show_installing(void) {
 	lv_timer_set_repeat_count(t, 1);
 }
 
+// ---------------------------------------------------------------------------
+// the "update available" badge
+//
+// A quiet check for a release, at most once a day while Settings is open on
+// Wi-Fi, lights a dot on the rows that lead to the update. It shares the one
+// OTA state machine with the card, so it gives way to it: a check asked for on
+// the card while the quiet one runs takes that one over, and the quiet one
+// never acknowledges a result the card is waiting for.
+// ---------------------------------------------------------------------------
+
+#define BG_CHECK_PERIOD_MS (24UL * 60 * 60 * 1000)
+#define MAX_BADGES 4
+
+static lv_obj_t *badges[MAX_BADGES];
+static int badge_count;
+static bool update_available;
+static bool bg_checking;
+static bool bg_checked_once;
+static uint32_t bg_checked_at;
+static lv_timer_t *bg_timer;
+
+static void paint_badges(void) {
+	for (int i = 0; i < badge_count; i++) {
+		lv_obj_set_style_bg_color(badges[i], theme()->accent, 0);
+		lv_obj_set_hidden(badges[i], !update_available);
+	}
+}
+
+void fwupdate_add_badge(lv_obj_t *row, bool beside_chevron) {
+	if (!row || badge_count >= MAX_BADGES) return;
+	lv_obj_t *dot = lv_obj_create(row);
+	lv_obj_remove_style_all(dot);
+	lv_obj_set_size(dot, 12, 12);
+	lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+	lv_obj_set_clickable(dot, false);
+	lv_obj_align(dot, LV_ALIGN_RIGHT_MID, beside_chevron ? -36 : 0, 0);
+	badges[badge_count++] = dot;
+	paint_badges();
+	if (badge_count == 1) theme_register_refresh(paint_badges);
+}
+
+// What a finished check says about the badge. A failed one says nothing.
+static void note_check_result(ota_result_t r) {
+	if (r == OTA_OK) update_available = true;
+	else if (r == OTA_UP_TO_DATE) update_available = false;
+	else return;
+	paint_badges();
+}
+
+static void bg_stop(void) {
+	bg_checking = false;
+	if (bg_timer) lv_timer_pause(bg_timer);
+}
+
+static void bg_poll_cb(lv_timer_t *timer) {
+	(void)timer;
+	if (phase != PHASE_NONE) {
+		bg_stop(); // the card has taken over the check, and reads its result
+		return;
+	}
+	if (ota_state() != OTA_FINISHED) return;
+	ota_result_t r = ota_result();
+	ota_acknowledge();
+	bg_stop();
+	note_check_result(r);
+}
+
+void fwupdate_check_in_background(void) {
+	if (bg_checking || phase != PHASE_NONE || ota_busy()) return;
+	if (bg_checked_once && lv_tick_elaps(bg_checked_at) < BG_CHECK_PERIOD_MS) return;
+	wifi_status_t wifi;
+	wifi_get_status(&wifi);
+	if (wifi.state != WIFI_STATE_CONNECTED) return;
+	if (!ota_check_start()) return;
+	bg_checking = true;
+	bg_checked_once = true;
+	bg_checked_at = lv_tick_get();
+	if (!bg_timer) bg_timer = lv_timer_create(bg_poll_cb, POLL_MS, NULL);
+	else lv_timer_resume(bg_timer);
+}
+
 static void check_finished(ota_result_t r) {
 	char text[160];
+	note_check_result(r);
 	switch (r) {
 	case OTA_OK:
 		show_release();
@@ -677,7 +772,8 @@ static void poll_cb(lv_timer_t *timer) {
 }
 
 static void online_clicked(void) {
-	if (!ota_check_start()) {
+	// The quiet check may be half way: the card waits for that one instead.
+	if (!ota_check_start() && !bg_checking) {
 		show_notice(tr("system_update_busy"));
 		return;
 	}

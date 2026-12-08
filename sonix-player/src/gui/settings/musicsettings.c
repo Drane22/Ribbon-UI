@@ -41,6 +41,8 @@
 #include "src/system/library/metadata.h"
 
 lv_obj_t *musicsettings_screen;
+lv_obj_t *soundsettings_screen;
+static lv_obj_t *scrobbling_screen;
 
 // ---------------------------------------------------------------------------
 // Filters: the CS43198's four digital filters, the same set the stock player
@@ -1439,8 +1441,6 @@ static void coverflow_cb(lv_event_t *e) {
 // Now Playing & Lyrics Settings (Sonix Atelier — Ambient Edition)
 // ---------------------------------------------------------------------------
 
-static lv_obj_t *np_accent_mode_pill[2]; // 0 = Fixed, 1 = Adaptive
-static lv_obj_t *np_motion_pill[2];      // 0 = Expressive, 1 = Reduced
 static lv_obj_t *lyrics_mode_pill[2];    // 0 = Integrated, 1 = Full-screen
 static lv_obj_t *lyrics_remember_switch;
 static lv_obj_t *lyrics_size_pill[3];    // Small, Medium, Large
@@ -1448,14 +1448,6 @@ static lv_obj_t *lyrics_offset_val_label;
 static lv_obj_t *lyrics_offset_step_pill[5];
 
 static void nowplaying_settings_refresh(void) {
-	bool adaptive = player_cover_accent();
-	if (np_accent_mode_pill[0]) settingsrow_pill_active(np_accent_mode_pill[0], !adaptive);
-	if (np_accent_mode_pill[1]) settingsrow_pill_active(np_accent_mode_pill[1], adaptive);
-
-	bool reduced = theme_reduced_motion();
-	if (np_motion_pill[0]) settingsrow_pill_active(np_motion_pill[0], !reduced);
-	if (np_motion_pill[1]) settingsrow_pill_active(np_motion_pill[1], reduced);
-
 	player_lyrics_mode_t lmode = player_lyrics_default_mode();
 	if (lyrics_mode_pill[0]) settingsrow_pill_active(lyrics_mode_pill[0], lmode == PLAYER_LYRICS_INTEGRATED);
 	if (lyrics_mode_pill[1]) settingsrow_pill_active(lyrics_mode_pill[1], lmode == PLAYER_LYRICS_FULLSCREEN);
@@ -1488,24 +1480,6 @@ static void nowplaying_settings_refresh(void) {
 			settingsrow_pill_active(lyrics_offset_step_pill[i], i == 2 && off_ms == 0);
 		}
 	}
-}
-
-static void np_accent_pick_cb(lv_event_t *e) {
-	if (player_sheet_drag_active() || switcher_back_drag_active()) {
-		return;
-	}
-	int adaptive = (int)(intptr_t)lv_event_get_user_data(e);
-	player_cover_accent_set(adaptive != 0);
-	nowplaying_settings_refresh();
-}
-
-static void np_motion_pick_cb(lv_event_t *e) {
-	if (player_sheet_drag_active() || switcher_back_drag_active()) {
-		return;
-	}
-	int reduced = (int)(intptr_t)lv_event_get_user_data(e);
-	theme_set_reduced_motion(reduced != 0);
-	nowplaying_settings_refresh();
 }
 
 static void lyrics_mode_pick_cb(lv_event_t *e) {
@@ -1638,8 +1612,8 @@ static void build_library_page(gui_config_t *cfg) {
 // ---------------------------------------------------------------------------
 // Now Playing
 //
-// The page of the track that is playing: how it is arranged, the colour it
-// wears, whose name it shows, and whether the player starts on it.
+// The page of the track that is playing: how it is arranged, whose name it
+// shows, and whether the player starts on it.
 // ---------------------------------------------------------------------------
 
 static void build_nowplaying_page(gui_config_t *cfg) {
@@ -1647,18 +1621,8 @@ static void build_nowplaying_page(gui_config_t *cfg) {
 	lv_obj_t *container = settingsrow_page(nowplaying_screen, cfg, "musicsettings_now_playing");
 	settingsrow_title_corner_slots(settingsrow_page_title(nowplaying_screen), cfg, 0);
 
-	// Adaptive vs Fixed accent mode on Now Playing.
-	lv_obj_t *accent_pills = NULL;
-	settingsrow_pills(container, "ambient_accent_mode", &accent_pills);
-	np_accent_mode_pill[1] = settingsrow_pill(accent_pills, "ambient_adaptive", 1, np_accent_pick_cb);
-	np_accent_mode_pill[0] = settingsrow_pill(accent_pills, "ambient_fixed", 0, np_accent_pick_cb);
-	option_note(container, "ambient_accent_mode_note");
-
-	// Animation intensity (Expressive vs Reduced motion).
-	lv_obj_t *motion_pills = NULL;
-	settingsrow_pills(container, "appearance_motion", &motion_pills);
-	np_motion_pill[0] = settingsrow_pill(motion_pills, "motion_expressive", 0, np_motion_pick_cb);
-	np_motion_pill[1] = settingsrow_pill(motion_pills, "motion_reduced", 1, np_motion_pick_cb);
+	// The accent and the motion are set under Appearance, for the whole
+	// interface; this page keeps to what only the player does.
 
 	// Whose name goes under the title on the now-playing page, in the control
 	// centre and on the screensaver: the album's artist, as the record is
@@ -1799,6 +1763,8 @@ static void playback_loaded_cb(lv_event_t *e) {
 	(void)e;
 	settingsrow_duration_set_minutes(&sleep_row, sleeptimer_minutes(SLEEPTIMER_MUSIC));
 	sleep_refresh();
+	// One fade-out for every timer: the Podcasts page switches it too.
+	lv_obj_set_state(sleep_fade_switch, LV_STATE_CHECKED, sleeptimer_fade_enabled());
 }
 
 // Where "add to queue" puts a track: right after the one playing, or at the end
@@ -1893,7 +1859,13 @@ static void build_playback_page(gui_config_t *cfg) {
 	if (config_get_int("player", "remember_volume", 0)) {
 		lv_obj_add_state(remember_volume_switch, LV_STATE_CHECKED);
 	}
-	// Beside the volume: the rest of what each output remembers.
+	// What each output remembers of the sound is on the Sound page.
+
+	switcher_attach_back_gesture(playback_screen);
+}
+
+// Whether each output (speaker jack, Bluetooth, USB) keeps its own sound.
+static void add_sound_profiles_row(lv_obj_t *container) {
 	settingsrow_toggle(container, "musicsettings_sound_profiles", &sound_profiles_switch, sound_profiles_cb);
 	if (soundprofile_enabled()) {
 		lv_obj_add_state(sound_profiles_switch, LV_STATE_CHECKED);
@@ -1904,8 +1876,6 @@ static void build_playback_page(gui_config_t *cfg) {
 	lv_obj_add_style(sp_note, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(sp_note, &font_ui_22, 0);
 	lv_label_set_text(sp_note, tr("musicsettings_sound_profiles_note"));
-
-	switcher_attach_back_gesture(playback_screen);
 }
 
 // ---------------------------------------------------------------------------
@@ -2060,12 +2030,27 @@ static void musicsettings_loaded_cb(lv_event_t *e) {
 	rg_refresh();
 }
 
-void musicsettings_init(gui_config_t *cfg) {
-	lv_obj_t *container = settingsrow_page(musicsettings_screen, cfg, "music");
+// Last.fm and ListenBrainz: the two places a play can be sent, on one page.
+static void build_scrobbling_page(gui_config_t *cfg) {
+	scrobbling_screen = lv_obj_create(NULL);
+	lv_obj_t *container = settingsrow_page(scrobbling_screen, cfg, "settings_scrobbling");
+	lastfmsettings_init(cfg);
+	settingsrow_add(container, "lastfm", NULL, switch_screen_cb, lastfmsettings_screen());
+	listenbrainzsettings_init(cfg);
+	settingsrow_add(container, "listenbrainz", NULL, switch_screen_cb, listenbrainzsettings_screen());
+	switcher_attach_back_gesture(scrobbling_screen);
+}
 
-	// In groups: the library, what playback does around a track, the sound from
-	// the engine's gains to the effects, the volume, and the DAC's own switches
-	// at the end.
+void musicsettings_init(gui_config_t *cfg) {
+	// Two pages. Music & library: the library, the player and what playback
+	// does around a track. Sound: from the engine's gains to the effects, the
+	// volume, and the DAC's own switches at the end. The Music app's gear opens
+	// the first, which leads to the second.
+	lv_obj_t *container = settingsrow_page(musicsettings_screen, cfg, "settings_music_library");
+	lv_obj_t *sound = settingsrow_page(soundsettings_screen, cfg, "settings_sound");
+
+	settingsrow_add(container, "settings_sound", NULL, switch_screen_cb, soundsettings_screen);
+
 	settingsrow_heading(container, "musicsettings_section_library");
 	artistexceptions_init(cfg, organize_touched);
 	build_scan_page(cfg);
@@ -2079,11 +2064,8 @@ void musicsettings_init(gui_config_t *cfg) {
 
 	settingsrow_add(container, "music_listening_stats", NULL, switch_screen_cb, listeningstats_screen);
 
-	lastfmsettings_init(cfg);
-	settingsrow_add(container, "lastfm", NULL, switch_screen_cb, lastfmsettings_screen());
-
-	listenbrainzsettings_init(cfg);
-	settingsrow_add(container, "listenbrainz", NULL, switch_screen_cb, listenbrainzsettings_screen());
+	build_scrobbling_page(cfg);
+	settingsrow_add(container, "settings_scrobbling", NULL, switch_screen_cb, scrobbling_screen);
 
 	settingsrow_heading(container, "musicsettings_section_playback");
 	build_playback_page(cfg);
@@ -2092,9 +2074,9 @@ void musicsettings_init(gui_config_t *cfg) {
 	build_fade_page(cfg);
 	fade_row = settingsrow_add(container, "musicsettings_crossfade_gapless", NULL, switch_screen_cb, fade_screen);
 
-	settingsrow_heading(container, "musicsettings_section_sound");
+	// No heading first: the page's title already says Sound.
 	// First: while it is on, nothing under it acts on the sound.
-	settingsrow_toggle(container, "musicsettings_bit_perfect", &bit_perfect_switch, bit_perfect_toggle_cb);
+	settingsrow_toggle(sound, "musicsettings_bit_perfect", &bit_perfect_switch, bit_perfect_toggle_cb);
 	bool bit_perfect_on = config_get_int("audio", "bit_perfect", 0) != 0;
 	if (bit_perfect_on) {
 		lv_obj_add_state(bit_perfect_switch, LV_STATE_CHECKED);
@@ -2103,7 +2085,7 @@ void musicsettings_init(gui_config_t *cfg) {
 
 	// ReplayGain: off, corrected per track, corrected per album or corrected
 	// per track when shuffled.
-	rg_card = settingsrow_toggle_pills(container, "musicsettings_replay_gain", rg_toggle_cb, &rg_switch, &rg_pills);
+	rg_card = settingsrow_toggle_pills(sound, "musicsettings_replay_gain", rg_toggle_cb, &rg_switch, &rg_pills);
 	rg_track_pill = settingsrow_pill(rg_pills, "track", REPLAYGAIN_TRACK, rg_pick_cb);
 	rg_album_pill = settingsrow_pill(rg_pills, "albums", REPLAYGAIN_ALBUM, rg_pick_cb);
 	rg_track_when_shuffled_pill =
@@ -2112,62 +2094,63 @@ void musicsettings_init(gui_config_t *cfg) {
 
 	eqpage_init(cfg);
 	eq_screen = eqpage_screen();
-	eq_row = settingsrow_add(container, "equaliser", NULL, switch_screen_cb, eq_screen);
+	eq_row = settingsrow_add(sound, "equaliser", NULL, switch_screen_cb, eq_screen);
 
 	// PEQ right below: the same thing said more precisely.
 	peqpage_init(cfg);
-	peq_row = settingsrow_add(container, "peq", NULL, switch_screen_cb, peqpage_screen());
+	peq_row = settingsrow_add(sound, "peq", NULL, switch_screen_cb, peqpage_screen());
 
 	build_mseb_page(cfg);
-	mseb_row = settingsrow_add(container, "mseb", NULL, switch_screen_cb, mseb_screen);
+	mseb_row = settingsrow_add(sound, "mseb", NULL, switch_screen_cb, mseb_screen);
 
-	settingsrow_heading(container, "musicsettings_section_effects");
+	settingsrow_heading(sound, "musicsettings_section_effects");
 	build_soundfield_page(cfg);
-	soundfield_row = settingsrow_add(container, "musicsettings_soundfield", NULL, switch_screen_cb, soundfield_screen);
+	soundfield_row = settingsrow_add(sound, "musicsettings_soundfield", NULL, switch_screen_cb, soundfield_screen);
 
 	// Crossfeed next to soundfield: one widens the stereo image, the other
 	// pulls it back inside the head.
 	build_crossfeed_page(cfg);
-	crossfeed_row = settingsrow_add(container, "musicsettings_crossfeed", NULL, switch_screen_cb, crossfeed_screen);
+	crossfeed_row = settingsrow_add(sound, "musicsettings_crossfeed", NULL, switch_screen_cb, crossfeed_screen);
 
 	build_balance_page(cfg);
-	balance_row = settingsrow_add(container, "musicsettings_balance_mono", NULL, switch_screen_cb, balance_screen);
+	balance_row = settingsrow_add(sound, "musicsettings_balance_mono", NULL, switch_screen_cb, balance_screen);
 
-	settingsrow_heading(container, "musicsettings_section_volume");
+	settingsrow_heading(sound, "musicsettings_section_volume");
 	build_volume_limit_page(cfg);
-	vlimit_row = settingsrow_add(container, "musicsettings_volume_limit", NULL, switch_screen_cb, vlimit_screen);
+	vlimit_row = settingsrow_add(sound, "musicsettings_volume_limit", NULL, switch_screen_cb, vlimit_screen);
+	add_sound_profiles_row(sound);
 
-	settingsrow_heading(container, "musicsettings_section_dac");
+	settingsrow_heading(sound, "musicsettings_section_dac");
 	// The gain step: off = low gain (the stock default), on = +6 dB.
-	settingsrow_toggle(container, "musicsettings_high_gain", &gain_switch, gain_toggle_cb);
+	settingsrow_toggle(sound, "musicsettings_high_gain", &gain_switch, gain_toggle_cb);
 	if (config_get_int("audio", "high_gain", 0)) {
 		lv_obj_add_state(gain_switch, LV_STATE_CHECKED);
 	}
 
 	build_filter_page(cfg);
-	settingsrow_add(container, "musicsettings_filters", NULL, switch_screen_cb, dacfilter_screen);
+	settingsrow_add(sound, "musicsettings_filters", NULL, switch_screen_cb, dacfilter_screen);
 
 	// Non-oversampling off and dynamic-range enhancement on by default, like the
 	// stock player. The R1's CS43131 has no DRE: no row there, and
 	// alsa-controls.c keeps it off.
-	settingsrow_toggle(container, "musicsettings_nos", &nos_switch, nos_toggle_cb);
+	settingsrow_toggle(sound, "musicsettings_nos", &nos_switch, nos_toggle_cb);
 	if (config_get_int("audio", "dac_nos", 0)) {
 		lv_obj_add_state(nos_switch, LV_STATE_CHECKED);
 	}
 
 	if (!alsa_board_is_cs43131()) {
-		settingsrow_toggle(container, "musicsettings_dac_dre", &dre_switch, dre_toggle_cb);
+		settingsrow_toggle(sound, "musicsettings_dac_dre", &dre_switch, dre_toggle_cb);
 		if (config_get_int("audio", "dac_dre", 1)) {
 			lv_obj_add_state(dre_switch, LV_STATE_CHECKED);
 		}
 	}
 
 	build_dsd_page(cfg);
-	settingsrow_add(container, "musicsettings_dsd", NULL, switch_screen_cb, dsd_screen);
+	settingsrow_add(sound, "musicsettings_dsd", NULL, switch_screen_cb, dsd_screen);
 
 	theme_register_refresh(rg_refresh);
 	theme_register_refresh(dsd_gain_refresh);
-	lv_obj_add_event_cb(musicsettings_screen, musicsettings_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+	lv_obj_add_event_cb(soundsettings_screen, musicsettings_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 
 	// What was chosen last time becomes effective at boot. audio_init has
 	// already written a volume by this point, so the gain is re-applied here to
@@ -2180,9 +2163,11 @@ void musicsettings_init(gui_config_t *cfg) {
 	set_high_gain((int)config_get_int("audio", "high_gain", 0));
 
 	lv_obj_add_event_cb(musicsettings_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+	lv_obj_add_event_cb(soundsettings_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	// The parametric equaliser's chevron, which no setter on this page repaints,
 	// follows the control centre's button while the page is under it.
-	lv_obj_add_event_cb(musicsettings_screen, screen_loaded_cb, LV_EVENT_REFRESH, NULL);
+	lv_obj_add_event_cb(soundsettings_screen, screen_loaded_cb, LV_EVENT_REFRESH, NULL);
+	lv_obj_add_event_cb(musicsettings_screen, screen_loaded_cb, LV_EVENT_REFRESH, NULL); // the fade row
 
 	// The hold made to match the switch where the two disagree: a run cut
 	// short between switching and writing it down.

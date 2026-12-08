@@ -151,7 +151,10 @@ static bool g_bt_powered_down;			// the boot-time stack has already been put dow
 
 // Cross-thread fields: written by input threads, read by the state machine.
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static bool g_power_button_pending = false;
+// Short presses not yet acted on, counted rather than flagged: presses that
+// land while a transition is still blocking the UI thread must not merge into
+// one, or three quick presses (off, on, off) would leave the screen on.
+static unsigned g_power_button_pending;
 static bool g_shutdown_pending;
 static uint32_t g_last_button_activity_ms; // last physical-button/explicit activity
 
@@ -218,8 +221,13 @@ static void fade_to(long target) {
 	}
 }
 
-// The same ramp in WAKE_FADE_STEPS even steps.
-static void fade_up_quickly(long target) {
+// Set around a power-key toggle. The slow dim suits the idle timeout, which
+// the user is not watching for; after a press it reads as lag, and blocks the
+// UI thread long enough for the next press to queue up behind it.
+static bool g_quick_off;
+
+// The same ramp in WAKE_FADE_STEPS even steps, either way.
+static void fade_quickly(long target) {
 	long from = g_hw_brightness < 0 ? BRIGHTNESS_MIN : g_hw_brightness;
 	for (int i = 1; i <= WAKE_FADE_STEPS; i++) {
 		backlight_write(from + (target - from) * i / WAKE_FADE_STEPS);
@@ -1256,7 +1264,7 @@ static void suspend_to_ram(void) {
 	// within a couple of seconds of the deadline would switch the device off in
 	// the user's hand.
 	pthread_mutex_lock(&g_lock);
-	bool user_woke_it = g_power_button_pending || g_shutdown_pending;
+	bool user_woke_it = g_power_button_pending != 0 || g_shutdown_pending;
 	pthread_mutex_unlock(&g_lock);
 
 	bool rtc_woke_it = rc == 0 && g_rtc_alarm_armed && !user_woke_it;
@@ -1524,7 +1532,11 @@ void power_screen_off(void) {
 	power_set_double_tap_wake(g_double_tap_wake);
 
 	set_indevs_enabled(false); // no touch events into LVGL while the panel is down
-	fade_to(BRIGHTNESS_MIN);   // smooth dim down
+	if (g_quick_off) {
+		fade_quickly(BRIGHTNESS_MIN); // ~24 ms: the press is answered at once
+	} else {
+		fade_to(BRIGHTNESS_MIN); // smooth dim down
+	}
 	screen_power(false);
 
 	// With the panel dark, draw what the next wake should open on straight
@@ -1705,7 +1717,7 @@ void power_screen_on(void) {
 	// tracked value to MIN and fading up guarantees every ramp step is written
 	// to sysfs after the unblank and settle, so the backlight reliably returns.
 	g_hw_brightness = BRIGHTNESS_MIN;
-	fade_up_quickly(g_cfg.brightness);
+	fade_quickly(g_cfg.brightness);
 	lv_display_trigger_activity(g_disp);
 
 	led_set_standby(false);
@@ -1745,21 +1757,25 @@ static void power_timer_cb(lv_timer_t *timer) {
 	uint32_t now = lv_tick_get();
 
 	// 1. consume a queued power-button short-press
-	bool btn;
 	pthread_mutex_lock(&g_lock);
 	bool shutdown = g_shutdown_pending;
 	g_shutdown_pending = false;
-	btn = g_power_button_pending;
-	g_power_button_pending = false;
+	unsigned presses = g_power_button_pending;
+	g_power_button_pending = 0;
 	pthread_mutex_unlock(&g_lock);
+	bool btn = presses != 0;
 
 	if (shutdown) {
 		power_shutdown();
 		return;
 	}
 	if (btn) {
-		if ((int32_t)(now - g_ignore_button_until) >= 0) {
+		// Each press is a toggle, so an even number queued behind a slow
+		// transition cancels out and the screen ends where the last one left it.
+		if ((int32_t)(now - g_ignore_button_until) >= 0 && (presses & 1u)) {
+			g_quick_off = true; // the hand on the key wants it dark now
 			power_toggle_screen();
+			g_quick_off = false;
 		}
 		power_notify_activity(); // a power press always counts as activity
 		lv_display_trigger_activity(g_disp);
@@ -1869,7 +1885,7 @@ static void power_button_now(void *unused) {
 
 void power_notify_power_button(void) {
 	pthread_mutex_lock(&g_lock);
-	g_power_button_pending = true;
+	g_power_button_pending++;
 	pthread_mutex_unlock(&g_lock);
 	gui_post(power_button_now, NULL);
 }

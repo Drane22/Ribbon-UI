@@ -1936,7 +1936,7 @@ static void bitperfect_clicked_cb(lv_event_t *e) {
 
 static void bitperfect_page_cb(lv_event_t *e) {
 	(void)e;
-	open_page(musicsettings_screen);
+	open_page(soundsettings_screen);
 }
 
 static void gain_clicked_cb(lv_event_t *e) {

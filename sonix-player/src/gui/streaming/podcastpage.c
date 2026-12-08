@@ -3693,6 +3693,7 @@ static void build_controls_page(gui_config_t *cfg) {
 }
 
 static lv_obj_t *stop_episode_switch;
+static lv_obj_t *sleep_fade_switch;
 static settingsrow_duration_t sleep_row;
 static lv_obj_t *order_pill[2];
 static lv_obj_t *margin_pill[3];
@@ -3711,6 +3712,10 @@ static void refresh_settings_rows(void) {
 	settingsrow_duration_set_minutes(&sleep_row, sleeptimer_minutes(SLEEPTIMER_PODCAST));
 	settingsrow_duration_expanded(&sleep_row, sleeptimer_enabled(SLEEPTIMER_PODCAST));
 	settingsrow_duration_repaint(&sleep_row);
+	// Shared with the music timer's page, so read again too.
+	if (sleep_fade_switch) {
+		lv_obj_set_state(sleep_fade_switch, LV_STATE_CHECKED, sleeptimer_fade_enabled());
+	}
 	bool oldest = podcastcard_oldest_first();
 	settingsrow_pill_active(order_pill[0], !oldest);
 	settingsrow_pill_active(order_pill[1], oldest);
@@ -3766,6 +3771,11 @@ static void sleep_wheel_cb(lv_event_t *e) {
 	sleeptimer_set_minutes(SLEEPTIMER_PODCAST, settingsrow_duration_minutes(&sleep_row));
 }
 
+static void sleep_fade_cb(lv_event_t *e) {
+	(void)e;
+	sleeptimer_set_fade_enabled(lv_obj_has_state(sleep_fade_switch, LV_STATE_CHECKED));
+}
+
 static void build_settings_page(gui_config_t *cfg) {
 	build_controls_page(cfg);
 
@@ -3778,6 +3788,15 @@ static void build_settings_page(gui_config_t *cfg) {
 	// podcast should not be counting down over an album the next morning.
 	settingsrow_toggle_duration(container, "sleep_timer", sleep_toggle_cb, sleep_wheel_cb, &sleep_row);
 	settingsrow_duration_set_minutes(&sleep_row, sleeptimer_minutes(SLEEPTIMER_PODCAST));
+	// The fade-out is one switch for every timer (player.c), shown here too
+	// so a podcast listener need not find it under Music.
+	settingsrow_toggle(container, "sleeptimer_fade_out", &sleep_fade_switch, sleep_fade_cb);
+	lv_obj_t *fade_note = lv_label_create(container);
+	lv_label_set_long_mode(fade_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(fade_note, lv_pct(100));
+	lv_obj_add_style(fade_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(fade_note, &font_ui_22, 0);
+	lv_label_set_text(fade_note, tr("sleeptimer_fade_out_note"));
 
 	// The subscriptions, in and out of other apps.
 	settingsrow_add(container, "podcast_opml_import", NULL, import_opml_row_cb, NULL);

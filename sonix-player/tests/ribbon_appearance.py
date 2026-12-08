@@ -229,6 +229,31 @@ class RibbonAppearanceTest(unittest.TestCase):
                 self.assertGreaterEqual(min(changed), top)
                 self.assertLessEqual(max(changed), bottom + 1)
 
+    def test_player_swipe_right_returns_home(self):
+        for height in (800, 720):
+            with self.subTest(height=height), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "config.ini").write_text("[ui]\nlanguage = English\nstartup_animation = 0\ndark_theme = 0\n"
+                                                 "[clock]\nconfigured = 1\n")
+                album = root / "sd" / "One"
+                album.mkdir(parents=True)
+                Image.new("RGB", (320, 320), "red").save(album / "cover.jpg")
+                track = album / "One.wav"
+                with wave.open(str(track), "wb") as audio:
+                    audio.setparams((1, 2, 8000, 0, "NONE", ""))
+                    audio.writeframes(bytes(2 * 8000 * 90))
+                self.run_ui(root, height, [
+                    f"play_queue 0 {track}", "wait 800",
+                    # A leftward swipe below the sleeve is not the player's gesture.
+                    f"drag_swipe 400 {height - 30} 60 {height - 30} 10", "wait 500", f"shot {root}/left.png",
+                    # A rightward one sends the player back to Home.
+                    f"drag_swipe 60 {height - 30} 400 {height - 30} 10", "wait 600", f"shot {root}/home.png",
+                ])
+                with Image.open(root / "left.png") as img:
+                    strip = img.crop((2, height // 2 - 32, 14, height // 2)).convert("L")
+                    self.assertLess(ImageStat.Stat(strip).mean[0], 100)  # still the dark player
+                self.check_wallpaper(root / "home.png", height, False)
+
     def test_carousel_peek_cancel_and_commit(self):
         for height in (800, 720):
             with self.subTest(height=height), tempfile.TemporaryDirectory() as folder:

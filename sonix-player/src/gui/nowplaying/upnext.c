@@ -290,18 +290,3 @@ bool upnext_get_adjacent(int dir, char *path_out, size_t path_sz, char *title_ou
 	}
 	return true;
 }
-
-bool upnext_get_auto(char *title_out, size_t title_sz, char *artist_out, size_t artist_sz, bool *is_repeat_one) {
-	const slot_meta_t *s = &slots[2];
-	if (title_out && title_sz) title_out[0] = '\0';
-	if (artist_out && artist_sz) artist_out[0] = '\0';
-	if (is_repeat_one) *is_repeat_one = false;
-
-	if (!s->valid || !s->has_text || !s->title[0]) {
-		return false;
-	}
-	if (title_out && title_sz) snprintf(title_out, title_sz, "%s", s->title);
-	if (artist_out && artist_sz) snprintf(artist_out, artist_sz, "%s", s->artist);
-	if (is_repeat_one) *is_repeat_one = s->is_repeat_one;
-	return true;
-}

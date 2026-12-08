@@ -271,7 +271,7 @@ boot-logos:
 		-o build_host/tools/bootlogo_frames
 	python3 tools/make_boot_logos.py jpegs build_host/tools/bootlogo_frames
 
-.PHONY: test-arcade-contacts test-nowplaying test-listening-stats test-ribbon test-smart-mix test-os-features test-bootmark
+.PHONY: test-arcade-contacts test-nowplaying test-listening-stats test-ribbon test-smart-mix test-os-features test-bootmark test-otanotes
 test-ribbon: $(HOST_BIN)
 	python3 tests/ribbon_appearance.py
 
@@ -314,6 +314,11 @@ test-os-features:
 		-Wl,--gc-sections -lm -o build_host/tests/os_features_tests
 	./build_host/tests/os_features_tests
 
+test-otanotes:
+	@mkdir -p build_host/tests
+	$(CC) -O2 -Wall -Wextra -I. tests/otanotes_tests.c src/system/device/otanotes.c -o build_host/tests/otanotes_tests
+	./build_host/tests/otanotes_tests
+
 test-bootmark:
 	@mkdir -p build_host/tests
 	$(CC) -O2 -Wall -I. tests/bootmark_tests.c src/gui/shell/bootmark.c \
@@ -345,7 +350,7 @@ test-fatcheck:
 	./build_host/tests/fatcheck_tests
 
 .PHONY: check
-check: test-nowplaying test-arcade-contacts test-listening-stats test-smart-mix test-os-features test-bootmark test-fatcheck
+check: test-nowplaying test-arcade-contacts test-listening-stats test-smart-mix test-os-features test-bootmark test-fatcheck test-otanotes
 	python3 ../scripts/check_languages.py
 	python3 -m unittest discover -s ../sonix-packer/tests
 

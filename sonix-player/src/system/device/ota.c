@@ -138,6 +138,12 @@ void ota_progress(long *done, long *total) {
 
 const ota_release_t *ota_release(void) { return &release; }
 
+const char *ota_repo(void) {
+	if (repo[0]) return repo;
+	const char *r = sysinfo_ota_repo();
+	return r[0] ? r : DEFAULT_REPO;
+}
+
 const char *ota_installed_version(void) { return sysinfo_os_version(); }
 
 // ---------------------------------------------------------------------------

@@ -5,7 +5,13 @@
 
 #include "lvgl/lvgl.h"
 
+#include "src/gui/bluetooth/btsettings.h"
 #include "src/gui/settings/appearance.h"
+#include "src/gui/settings/cardpage.h"
+#include "src/gui/settings/fwupdate.h"
+#include "src/gui/settings/musicsettings.h"
+#include "src/gui/wireless/wifisettings.h"
+#include "src/gui/wireless/wireless.h"
 #include "src/gui/settings/ccsettings.h"
 #include "src/gui/shell/confirm.h"
 #include "src/gui/settings/devoptions.h"
@@ -240,7 +246,7 @@ static void refresh_brightness_slider(void) {
 
 static void build_screen_page(gui_config_t *cfg) {
 	screensettings_screen = lv_obj_create(NULL);
-	lv_obj_t *container = settingsrow_page(screensettings_screen, cfg, "settings_screen");
+	lv_obj_t *container = settingsrow_page(screensettings_screen, cfg, "settings_display_lockscreen");
 
 	// The brightness card: name up top, the current percent on the right, a
 	// full-width slider underneath.
@@ -445,6 +451,19 @@ static void volume_step_changed_cb(lv_event_t *e) {
 	lv_label_set_text_fmt(volume_step_value, "%d", step);
 }
 
+// The lock gesture for the case's buttons (system.c): with the screen dark
+// they do nothing until it is unlocked. A button setting, so it lives here
+// with the others; powersettings_apply() still applies it at startup.
+static lv_obj_t *key_lock_switch;
+
+static void key_lock_toggled_cb(lv_event_t *e) {
+	(void)e;
+	bool on = lv_obj_has_state(key_lock_switch, LV_STATE_CHECKED);
+	config_set_bool("power", "lock_keys_screen_off", on);
+	config_save();
+	input_set_key_lock(on);
+}
+
 static void screenshot_toggled_cb(lv_event_t *e) {
 	(void)e;
 	screenshot_set_enabled(lv_obj_has_state(screenshot_switch, LV_STATE_CHECKED));
@@ -462,6 +481,15 @@ static void build_other_page(gui_config_t *cfg) {
 	}
 
 	settingsrow_add(container, "remap_buttons", NULL, switch_screen_cb, remap_screen);
+
+	settingsrow_toggle(container, "power_lock_keys_screen_off", &key_lock_switch, key_lock_toggled_cb);
+	lv_obj_set_state(key_lock_switch, LV_STATE_CHECKED, config_get_bool("power", "lock_keys_screen_off", false));
+	lv_obj_t *key_lock_note = lv_label_create(container);
+	lv_label_set_long_mode(key_lock_note, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(key_lock_note, lv_pct(100));
+	lv_obj_add_style(key_lock_note, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(key_lock_note, &font_ui_22, 0);
+	lv_label_set_text(key_lock_note, tr("power_lock_keys_screen_off_note"));
 
 	settingsrow_slider(container, "settings_volume_steps", VOLUME_STEP_MAX - VOLUME_STEP_MIN + 1, &volume_step_value,
 					   &volume_step_slider, volume_step_changed_cb);
@@ -553,6 +581,11 @@ static void build_screenshot_card(lv_obj_t *container) {
 	}
 }
 
+static void settings_loaded_cb(lv_event_t *e) {
+	(void)e;
+	fwupdate_check_in_background();
+}
+
 void settings_init(gui_config_t *cfg) {
 	lv_obj_t *container = settingsrow_page(settings_screen, cfg, "settings");
 
@@ -560,11 +593,22 @@ void settings_init(gui_config_t *cfg) {
 	build_other_page(cfg);
 	build_keyboard_page(cfg);
 
-	// In groups, like Music: how it looks, how it is driven, the device.
+	// Every setting in the player is reachable from here, in groups: how it
+	// looks, how it sounds, how it connects, how it is driven, the device. The
+	// apps' own gears open these same pages, so each option has one home.
 	settingsrow_heading(container, "settings_section_personal");
 	settingsrow_add(container, "appearance", NULL, switch_screen_cb, appearance_screen);
-	settingsrow_add(container, "settings_screen", NULL, switch_screen_cb, screensettings_screen);
+	settingsrow_add(container, "settings_display_lockscreen", NULL, switch_screen_cb, screensettings_screen);
 	language_bind_menu_row(settingsrow_add(container, "language", NULL, switch_screen_cb, language_screen));
+
+	settingsrow_heading(container, "settings_section_audio");
+	settingsrow_add(container, "settings_sound", NULL, switch_screen_cb, soundsettings_screen);
+	settingsrow_add(container, "settings_music_library", NULL, switch_screen_cb, musicsettings_screen);
+
+	settingsrow_heading(container, "settings_section_connections");
+	settingsrow_add(container, "wi_fi", NULL, switch_screen_cb, wifisettings_screen);
+	settingsrow_add(container, "bluetooth", NULL, switch_screen_cb, btsettings_screen);
+	settingsrow_add(container, "settings_wireless_services", NULL, switch_screen_cb, wireless_screen);
 
 	settingsrow_heading(container, "settings_section_controls");
 	settingsrow_add(container, "settings_keys", NULL, switch_screen_cb, othersettings_screen);
@@ -573,8 +617,12 @@ void settings_init(gui_config_t *cfg) {
 
 	settingsrow_heading(container, "settings_section_device");
 	settingsrow_add(container, "date_and_time", NULL, clock_clicked_cb, NULL);
-	settingsrow_add(container, "power", NULL, switch_screen_cb, powersettings_screen);
-	settingsrow_add(container, "system", NULL, switch_screen_cb, systempage_screen);
+	settingsrow_add(container, "settings_power_battery", NULL, switch_screen_cb, powersettings_screen);
+	settingsrow_add(container, "settings_storage", NULL, switch_screen_cb, cardpage_screen);
+	fwupdate_add_badge(settingsrow_add(container, "system", NULL, switch_screen_cb, systempage_screen), true);
+	// A quiet look for a new release, at most once a day, while Settings is
+	// open on Wi-Fi: what lights the dot above.
+	lv_obj_add_event_cb(settings_screen, settings_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	// Hidden until the build number in System > Info is tapped five times.
 	// Built regardless, so unlocking is a visibility change rather than a
 	// rebuild of the page.

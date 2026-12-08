@@ -70,6 +70,7 @@ static lv_obj_t *desk_play_icon;
 
 // Folder photo strip height.
 #define DEFAULT_STRIP_H 250
+#define DESK_PAD_HOR 24 // the Desk Clock column's side margins
 
 // ---------------------------------------------------------------------------
 // Pictures from the card
@@ -84,11 +85,15 @@ static char next_file[512];
 static bool next_ready;
 static bool next_pending;
 
+// Both sleeves are a fifth larger than their original fit, never closer to
+// the panel's sides than `side`. The clock and the credits are placed from
+// the sleeve's edges, so they move with it.
+static int grown_sleeve(int base, int side) { return LV_MIN(base * 6 / 5, screen_w - 2 * side) & ~1; }
+
 static int album_size(void) {
 	int by_w = screen_w - 144;
 	int by_h = (screen_h * 42) / 100;
-	int s = LV_MIN(by_w, by_h);
-	return s & ~1;
+	return grown_sleeve(LV_MIN(by_w, by_h), 36);
 }
 
 bool screensaver_is_visible(void) { return saver && !lv_obj_is_hidden(saver); }
@@ -211,7 +216,7 @@ static bool want_desk(void) { return desk_clock && on_external_power(); }
 
 static void refresh_clock(void) { clocklabel_refresh(clock_label); }
 
-static int desk_sleeve_size(void) { return LV_MIN(screen_w - 120, screen_h - 430); }
+static int desk_sleeve_size(void) { return grown_sleeve(LV_MIN(screen_w - 120, screen_h - 430), DESK_PAD_HOR); }
 
 static void drop_blur_bg(void) {
 	if (bg_img) {
@@ -819,8 +824,8 @@ static void build_desk(gui_config_t *cfg) {
 	desk_col = lv_obj_create(saver);
 	lv_obj_remove_style_all(desk_col);
 	lv_obj_set_size(desk_col, screen_w, screen_h);
-	lv_obj_set_style_pad_hor(desk_col, 36, 0);
-	lv_obj_set_style_pad_top(desk_col, 26, 0);
+	lv_obj_set_style_pad_hor(desk_col, DESK_PAD_HOR, 0);
+	lv_obj_set_style_pad_top(desk_col, 18, 0);
 	lv_obj_set_style_pad_bottom(desk_col, 14, 0);
 	lv_obj_set_flex_flow(desk_col, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(desk_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -834,7 +839,7 @@ static void build_desk(gui_config_t *cfg) {
 	lv_obj_set_flex_flow(status, LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(status, 6, 0);
-	lv_obj_set_style_margin_bottom(status, 18, 0);
+	lv_obj_set_style_margin_bottom(status, 12, 0);
 	lv_obj_set_event_bubble(status, true);
 	desk_status_icon = lv_image_create(status);
 	lv_image_set_src(desk_status_icon, &icon_battery_charging_bolt);
@@ -861,7 +866,7 @@ static void build_desk(gui_config_t *cfg) {
 
 	desk_title = lv_label_create(desk_col);
 	lv_obj_set_width(desk_title, lv_pct(100));
-	lv_obj_set_style_margin_top(desk_title, 16, 0);
+	lv_obj_set_style_margin_top(desk_title, 12, 0);
 	lv_obj_set_style_text_font(desk_title, &font_ui_32, 0);
 	lv_obj_set_style_text_color(desk_title, lv_color_white(), 0);
 	lv_obj_set_style_text_align(desk_title, LV_TEXT_ALIGN_CENTER, 0);

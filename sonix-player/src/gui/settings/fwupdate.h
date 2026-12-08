@@ -14,9 +14,20 @@
 
 #include <stdbool.h>
 
+#include "lvgl/lvgl.h"
+
 // True when the battery is >= 30% or charging (or unreadable on host).
 bool fwupdate_battery_ok(void);
 
 void fwupdate_show(void);
+
+// Puts a dot in the accent colour on a row leading to the update (Settings'
+// System row, the System page's Update row), shown while a newer release is
+// known. `beside_chevron` keeps it clear of the row's chevron.
+void fwupdate_add_badge(lv_obj_t *row, bool beside_chevron);
+
+// Looks for a release without showing anything, at most once a day and only
+// on Wi-Fi; the badges show what it found.
+void fwupdate_check_in_background(void);
 
 #endif /* FWUPDATE_H */
