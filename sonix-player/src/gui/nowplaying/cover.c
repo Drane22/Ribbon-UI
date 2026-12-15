@@ -510,11 +510,21 @@ static uint8_t *resample_rgb(const raw_image_t *src, const crop_t *crop, int dst
 	return dst;
 }
 
+#define BLUR_MAX_RADIUS 127
+
 // One separable box-blur pass over an RGB888 buffer, using a running sum so the
 // cost does not grow with the radius. scratch must hold w*h*3 bytes.
 static void box_blur_pass(uint8_t *img, uint8_t *scratch, int w, int h, int radius) {
 	if (radius < 1)
 		return;
+	if (radius > BLUR_MAX_RADIUS)
+		radius = BLUR_MAX_RADIUS;
+
+	// A multiply and a shift in place of three divisions per pixel, which are
+	// slow on this CPU. Same result as sum / count for every count up to 255.
+	uint32_t reciprocal[2 * BLUR_MAX_RADIUS + 2];
+	for (int n = 1; n <= 2 * radius + 1; n++)
+		reciprocal[n] = (1u << 24) / (uint32_t)n + 1;
 
 	// horizontal: img -> scratch
 	for (int y = 0; y < h; y++) {
@@ -531,9 +541,9 @@ static void box_blur_pass(uint8_t *img, uint8_t *scratch, int w, int h, int radi
 		}
 
 		for (int x = 0; x < w; x++) {
-			out[x * 3] = (uint8_t)(sum[0] / count);
-			out[x * 3 + 1] = (uint8_t)(sum[1] / count);
-			out[x * 3 + 2] = (uint8_t)(sum[2] / count);
+			out[x * 3] = (uint8_t)(((uint32_t)sum[0] * reciprocal[count]) >> 24);
+			out[x * 3 + 1] = (uint8_t)(((uint32_t)sum[1] * reciprocal[count]) >> 24);
+			out[x * 3 + 2] = (uint8_t)(((uint32_t)sum[2] * reciprocal[count]) >> 24);
 
 			int add = x + radius + 1;
 			int drop = x - radius;
@@ -566,9 +576,9 @@ static void box_blur_pass(uint8_t *img, uint8_t *scratch, int w, int h, int radi
 
 		for (int y = 0; y < h; y++) {
 			uint8_t *out = img + ((size_t)y * w + x) * 3;
-			out[0] = (uint8_t)(sum[0] / count);
-			out[1] = (uint8_t)(sum[1] / count);
-			out[2] = (uint8_t)(sum[2] / count);
+			out[0] = (uint8_t)(((uint32_t)sum[0] * reciprocal[count]) >> 24);
+			out[1] = (uint8_t)(((uint32_t)sum[1] * reciprocal[count]) >> 24);
+			out[2] = (uint8_t)(((uint32_t)sum[2] * reciprocal[count]) >> 24);
 
 			int add = y + radius + 1;
 			int drop = y - radius;

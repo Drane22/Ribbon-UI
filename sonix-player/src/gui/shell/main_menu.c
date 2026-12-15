@@ -190,6 +190,14 @@ static void mini_refresh_play_colors(bool has_media) {
 	}
 }
 
+// The mini player is refreshed twice a second while playing, and a label set to
+// what it already says still reallocates and redraws.
+static void mini_set_text(lv_obj_t *label, const char *text) {
+	if (strcmp(lv_label_get_text(label), text) != 0) {
+		lv_label_set_text(label, text);
+	}
+}
+
 static void mini_refresh(void) {
 	if (!mini_card) {
 		return;
@@ -203,21 +211,21 @@ static void mini_refresh(void) {
 	mini_playing_now = has_media && playing;
 
 	if (state.live) {
-		lv_label_set_text(mini_status_label, playing ? tr("miniplayer_playing") : tr("miniplayer_paused"));
+		mini_set_text(mini_status_label, playing ? tr("miniplayer_playing") : tr("miniplayer_paused"));
 		scrolltext_set(mini_title_label, state.metadata.title);
-		lv_label_set_text(mini_artist_label, state.metadata.artist);
+		mini_set_text(mini_artist_label, state.metadata.artist);
 	} else if (state.current_file[0]) {
 		const char *slash = strrchr(state.current_file, '/');
 		const char *title = state.metadata.title[0] ? state.metadata.title : (slash ? slash + 1 : state.current_file);
 		const char *artist = metadata_shown_artist(&state.metadata);
 
-		lv_label_set_text(mini_status_label, playing ? tr("miniplayer_playing") : tr("miniplayer_paused"));
+		mini_set_text(mini_status_label, playing ? tr("miniplayer_playing") : tr("miniplayer_paused"));
 		scrolltext_set(mini_title_label, title);
-		lv_label_set_text(mini_artist_label, artist);
+		mini_set_text(mini_artist_label, artist);
 	} else {
-		lv_label_set_text(mini_status_label, tr("miniplayer_idle"));
+		mini_set_text(mini_status_label, tr("miniplayer_idle"));
 		scrolltext_set(mini_title_label, tr("music"));
-		lv_label_set_text(mini_artist_label, tr("browser_file_browser"));
+		mini_set_text(mini_artist_label, tr("browser_file_browser"));
 	}
 
 	const lv_image_dsc_t *glyph = playing ? &icon_pause_small : &icon_play_small;
@@ -226,7 +234,9 @@ static void mini_refresh(void) {
 	}
 	bool connecting = state.live && radio_is_connecting();
 	if (!has_media) glyph = &icon_chevron_right;
-	lv_image_set_src(mini_play_icon, glyph);
+	if (lv_image_get_src(mini_play_icon) != glyph) {
+		lv_image_set_src(mini_play_icon, glyph);
+	}
 	lv_obj_set_hidden(mini_progress_bar, !has_media || state.live);
 	lv_obj_set_hidden(mini_status_label, !has_media);
 	if (mini_next_btn) {

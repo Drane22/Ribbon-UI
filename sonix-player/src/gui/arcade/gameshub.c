@@ -197,6 +197,10 @@ static void refresh_theme(void) {
 	const theme_palette_t *pal = theme();
 	bool dark = pal->dark;
 	lv_image_set_src(word_wallpaper, dark ? &ribbon_midnight : &ribbon_porcelain);
+	// On Porcelain the card's text is dark: a pale card, with the ribbon faded
+	// far enough back to read over.
+	lv_obj_set_style_image_opa(word_wallpaper, dark ? LV_OPA_COVER : LV_OPA_40, 0);
+	lv_obj_set_style_bg_color(lv_obj_get_parent(word_wallpaper), dark ? lv_color_hex(0x18284A) : pal->surface, 0);
 
 	for (size_t i = 0; i < game_card_count; i++) {
 		game_card_visual_t *c = &game_cards[i];

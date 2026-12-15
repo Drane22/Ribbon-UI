@@ -29,6 +29,11 @@
 #define FEED_ROW_HEIGHT 80
 #define EXPORT_NAME "Sonix.opml"
 
+// Status colours: bright on Midnight, deep enough to read on Porcelain.
+static lv_color_t ok_color(void) { return lv_color_hex(theme_is_dark() ? 0x57c26a : 0x1e7a3c); }
+static lv_color_t warn_color(void) { return lv_color_hex(theme_is_dark() ? 0xe8a33d : 0x8a5a00); }
+static lv_color_t fail_color(void) { return lv_color_hex(theme_is_dark() ? 0xff7b72 : 0xb3261e); }
+
 static gui_config_t *g_cfg;
 
 static lv_obj_t *files_screen;
@@ -130,11 +135,11 @@ static void paint_feed(feed_t *f) {
 	lv_label_set_text(f->status, from_feed ? tr("podcast_opml_from_feed") : tr(STATUS[f->state]));
 	lv_color_t color = theme()->text_secondary;
 	if (f->state == FEED_FOUND) {
-		color = lv_color_hex(0x57c26a);
+		color = ok_color();
 	} else if (f->state == FEED_MISSING) {
-		color = lv_color_hex(0xe8a33d);
+		color = warn_color();
 	} else if (f->state == FEED_FAILED) {
-		color = lv_color_hex(0xff7b72);
+		color = fail_color();
 	}
 	lv_obj_set_style_text_color(f->status, color, 0);
 
@@ -526,7 +531,7 @@ static void follow_cb(lv_event_t *e) {
 	lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_t *icon = lv_image_create(head);
 	lv_image_set_src(icon, added > 0 ? &icon_circle_check : &icon_circle_alert);
-	lv_obj_set_style_image_recolor(icon, added > 0 ? lv_color_hex(0x57c26a) : lv_color_hex(0xe8a33d), 0);
+	lv_obj_set_style_image_recolor(icon, added > 0 ? ok_color() : warn_color(), 0);
 	lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
 	lv_obj_t *big = lv_label_create(head);
 	if (added == 1) {
@@ -542,7 +547,7 @@ static void follow_cb(lv_event_t *e) {
 	lv_obj_set_style_text_font(from, &font_ui_20, 0);
 
 	result_line("podcast_opml_result_already", already, theme()->text_secondary, false);
-	lv_obj_t *missing_row = result_line("podcast_opml_result_missing", missing, lv_color_hex(0xe8a33d), false);
+	lv_obj_t *missing_row = result_line("podcast_opml_result_missing", missing, warn_color(), false);
 	if (missing_row && missing_names[0]) {
 		lv_obj_t *names = lv_label_create(result_list);
 		lv_label_set_text(names, missing_names);
@@ -551,7 +556,7 @@ static void follow_cb(lv_event_t *e) {
 		lv_obj_add_style(names, &theme_style_text_dim, 0);
 		lv_obj_set_style_text_font(names, &font_ui_18, 0);
 	}
-	result_line("podcast_opml_result_failed", failed, lv_color_hex(0xff7b72), false);
+	result_line("podcast_opml_result_failed", failed, fail_color(), false);
 	result_line("podcast_opml_result_skipped", skipped, theme()->text_secondary, false);
 	if (added < n) {
 		// The list was full: PODCASTSUBS_MAX.

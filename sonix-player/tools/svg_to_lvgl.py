@@ -731,6 +731,8 @@ def _porcelain_image(img):
     for y in range(h):
         for x in range(w):
             mp[x, y] = int(255 * like[y][x]) if reach[y][x] else 0
+            if reach[y][x] and not solid[y][x]:
+                mp[x, y] = 255  # the antialiased rim of the tile is all backdrop
     # Soften by a pixel so the cut follows the antialiasing.
     mask = Image.blend(mask, mask.filter(ImageFilter.GaussianBlur(.7)), .6)
     mp = mask.load()
@@ -797,8 +799,13 @@ def _porcelain_image(img):
             fc = tuple(min(255.0, v * shade) for v in face)
             edge = (0 < odist[y][x] < inner) or (0.0 < m < .999)
             o = interior_colour(x, y) if edge else None
+            # The tile itself is not kept: the backdrop goes transparent so the
+            # card's own colour shows through, with no baked-in haze at the
+            # corners. Object pixels keep their colour; edge pixels keep the
+            # object's colour with the backdrop's share taken out of the alpha.
             if m >= .999 and not edge:
-                res = fc
+                op[x, y] = (0, 0, 0, 0)
+                continue
             elif o is not None:
                 # Share of backdrop in this pixel: its position on the line from
                 # the solid object colour to the dark backdrop.
@@ -810,12 +817,43 @@ def _porcelain_image(img):
                 if m >= .5:
                     t = max(t, m)
                 obj = o if t > .5 else tuple(max(0.0, min(255.0, (c[i] - t * base[i]) / (1 - t))) for i in range(3))
-                res = tuple(t * f + (1 - t) * oc for f, oc in zip(fc, obj))
+                res = obj
+                a = int(round(a * (1 - t)))
             elif m > 0:
-                res = tuple(m * f + (1 - m) * c for f, c in zip(fc, (r, g, b)))
+                res = (r, g, b)
+                a = int(round(a * (1 - m)))
             else:
                 res = (r, g, b)
+            if a < 40:  # what is left of the tile's rim: a faint ring, not art
+                op[x, y] = (0, 0, 0, 0)
+                continue
             op[x, y] = (int(round(res[0])), int(round(res[1])), int(round(res[2])), a)
+    # Slivers of the tile's rim that survived the cut: a component lying wholly
+    # in the outer band, nothing like the art. Real objects reaching the edge
+    # are bigger than this or reach inward.
+    seen = [[False] * w for _ in range(h)]
+    for y0 in range(h):
+        for x0 in range(w):
+            if seen[y0][x0] or op[x0, y0][3] == 0:
+                continue
+            comp, inside = [], True
+            seen[y0][x0] = True
+            q = deque([(x0, y0)])
+            while q:
+                x, y = q.popleft()
+                comp.append((x, y))
+                if dist[y][x] > 8:
+                    inside = False
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1),
+                               (x + 1, y + 1), (x - 1, y - 1), (x + 1, y - 1), (x - 1, y + 1)):
+                    if 0 <= nx < w and 0 <= ny < h and not seen[ny][nx] and op[nx, ny][3]:
+                        seen[ny][nx] = True
+                        q.append((nx, ny))
+            k = max(w, h) * .2
+            corner = all(min(x, w - 1 - x) < k and min(y, h - 1 - y) < k for x, y in comp)
+            if (inside and len(comp) < w * h * .05) or (corner and len(comp) < w * h * .01):
+                for x, y in comp:
+                    op[x, y] = (0, 0, 0, 0)
     return out
 
 
@@ -824,8 +862,12 @@ def porcelain_icon(data, size):
     img = Image.frombytes("RGBA", (size, size), data, "raw", "BGRA")
     light = _porcelain_image(img)
     # I8 keeps the second appearance small, including its alpha channel.
-    indexed = light.quantize(colors=256, method=Image.Quantize.FASTOCTREE)
+    # libimagequant keeps the pale tiles smooth where the octree left blotches.
+    # 64 colours: at 256 it also keeps the art's grain, which doubles what these
+    # take in the compressed rootfs for no visible gain.
+    indexed = light.quantize(colors=64, method=Image.Quantize.LIBIMAGEQUANT)
     palette = bytearray(1024)
+    assert indexed.palette.mode == "RGBA"  # four bytes per entry below
     pal = indexed.palette.palette
     for i in range(len(pal) // 4):
         r, g, b, alpha = pal[i * 4:i * 4 + 4]

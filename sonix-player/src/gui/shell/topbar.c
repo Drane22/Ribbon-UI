@@ -343,7 +343,7 @@ static void refresh_headphone_icon(void) {
 	lv_obj_set_hidden(hp_icon, false);
 	if (state == JACK_BALANCED) {
 		// Gold marks the balanced output.
-		lv_obj_set_style_image_recolor(hp_icon, lv_color_make(212, 175, 55), 0);
+		lv_obj_set_style_image_recolor(hp_icon, theme_is_dark() ? lv_color_make(212, 175, 55) : lv_color_make(140, 105, 0), 0);
 		lv_obj_set_style_image_recolor_opa(hp_icon, LV_OPA_COVER, 0);
 	} else {
 		// The single-ended jack keeps the theme's icon colour.

@@ -170,7 +170,7 @@ static void graph_paint_theme(void) {
 		return;
 	}
 	lv_obj_set_style_bg_color(graph, theme()->surface_pressed, 0);
-	lv_obj_set_style_line_color(graph, theme()->text_secondary, LV_PART_MAIN);
+	lv_obj_set_style_line_color(graph, theme_is_dark() ? theme()->text_secondary : theme()->border, LV_PART_MAIN);
 	if (graph_series) {
 		lv_chart_set_series_color(graph, graph_series, theme()->accent);
 	}

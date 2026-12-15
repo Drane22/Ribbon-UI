@@ -460,6 +460,8 @@ build_from_release() (
     mkdir -p "$resources/fonts/ebook"
     install -m 644 "$assets/fonts/ebook/"Literata-*.ttf "$assets/fonts/ebook/LITERATA-LICENSE.txt" \
         "$resources/fonts/ebook/"
+    # The base image carries the uncompressed button photos.
+    install -m 644 "$assets/gui/"remap-*.png "$resources/gui/"
     mkdir -p "$resources/licenses"
     install -m 644 "$assets/licenses/SCOWL.txt" "$resources/licenses/"
     install -m 644 "$assets/language/"*.ini "$resources/language/"
@@ -467,6 +469,8 @@ build_from_release() (
     install -m 644 "$ASSETS_DIR/$model_dir/etc/boot-logo/"*.jpeg "$root/etc/boot-logo/"
     install -m 644 "$root/etc/boot-logo/dark-theme-blue.jpeg" "$root/etc/logo.jpeg"
     rm -f "$root/usr/share/web/img/favicon-web.png" "$root/usr/share/web/img/logo-web.png"
+    # Donation codes no page shows any more, if the base image still has them.
+    rm -f "$resources/gui/"{boosty,ko-fi}-qr-code.png
     # The stock parts nothing uses once the stock player is gone (STOCK_UNUSED,
     # above), and the stock debugging tools (STOCK_DEBUG_TOOLS): a release is
     # for players, and without both the open fonts do not fit the partition.
@@ -1103,6 +1107,9 @@ build_one() {
 	step "[$MODEL_NAME] clearing macOS clutter"
 	find "$SQUASH_DIR" -name '.DS_Store' -type f -delete 2>/dev/null || true
 	find "$SQUASH_DIR" -name '._*' -type f -delete 2>/dev/null || true
+
+	# Donation codes no page shows any more, if the base image still has them.
+	rm -f "$SQUASH_DIR"/usr/resource/sonix/gui/{boosty,ko-fi}-qr-code.png
 
 	# Nothing this script writes belongs in the image.
 	find "$SQUASH_DIR" -name '*.packer.tmp' -type f -delete 2>/dev/null || true

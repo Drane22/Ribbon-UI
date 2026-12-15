@@ -3,7 +3,7 @@
 
 #include "src/gui/shell/gui.h"
 
-// The heads-up volume bar.
+// The heads-up volume capsule, down the right edge beside the keys.
 //
 // The status bar already carries the level as a number, which is the right
 // answer everywhere except inside the player: there the artwork fills the

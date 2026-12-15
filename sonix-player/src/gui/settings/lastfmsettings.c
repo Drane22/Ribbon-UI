@@ -453,7 +453,7 @@ static void tick_cb(lv_timer_t *t) {
 		if (st.auth_seconds_left <= 0) {
 			set_visible(login_retry, true);
 		}
-	} else {
+	} else if (lv_label_get_text(login_countdown)[0]) {
 		lv_label_set_text(login_countdown, "");
 	}
 	if (st.login_serial != seen_login_serial) {
@@ -475,5 +475,6 @@ void lastfmsettings_init(gui_config_t *cfg) {
 	seen_auth_serial = st.auth_serial;
 	refresh();
 
-	lv_timer_create(tick_cb, TICK_MS, NULL);
+	// Not bound to the pages: a sign-in can finish after the user has left them.
+	power_pause_in_standby(lv_timer_create(tick_cb, TICK_MS, NULL));
 }

@@ -681,7 +681,8 @@ static void step(arcade_shell_t *s, void *ctx, float dt) {
 				} else {
 					park_single_ball(b);
 					sync_hud(s, b);
-					arcade_shell_show_callout(s, tr("arcade_release_launch"), theme()->accent);
+					arcade_shell_show_callout(s, tr("arcade_release_launch"),
+											   theme()->dark ? theme()->accent : theme()->highlight); // the scene is dark in both themes
 				}
 			}
 		}

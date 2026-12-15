@@ -14,6 +14,15 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 </tr>
 </table>
 
+## What's new in v1.4.7
+
+- **Edge-to-edge player card.** Swipe down to see the track's artwork fill the card behind a centred cover, title and artist. A white play button sits in the middle, with previous and next beside it, the shuffle and repeat button on the left and favourite on the right.
+- **Seek from the card.** Drag the knob on the progress bar to jump through the track. The elapsed and total times update as you drag.
+- **Volume by the buttons.** The volume slider is now a tall capsule on the right edge, next to the volume keys.
+- **Album and playlist pages.** Albums open over a soft blur of their cover, with the cover, title, artist, genre, year and track count at the top. Playlists get the same header.
+- **Smoother wake.** On the R1 the backlight now goes off before the screen blanks and comes back after it redraws, to stop the flicker when you lock and unlock.
+- **Clearer light theme.** Accents and status colours in Porcelain are darker and easier to read. The firmware is smaller and does less work in the background.
+
 ## What's new in v1.4.6
 
 - **Artist from Now Playing.** Tap the artist's name to open their page. Back returns to the player.

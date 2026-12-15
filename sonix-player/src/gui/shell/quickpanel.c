@@ -72,6 +72,37 @@
 #define CARD_ROW_GAP 12 // between the blocks inside the controls card
 #define HANDLE_ROOM 24	// added under the slider when the card has a handle
 #define BRIGHT_ROW_H 44
+
+// The now-playing card with artwork, edge to edge: the sleeve fills the whole
+// card, dimmed and fading to near black towards the bottom, and over it, all
+// centred, the sleeve itself sharp, the credits, the position and the
+// transport -- in white, whatever the theme.
+#define NP_TRANSPORT_H 96
+#define NP_ROW_GAP 6
+#define NP_PROGRESS_H 20
+#define NP_FADE_FROM_PCT 30	 // the fade starts this far down the card
+#define NP_FADE_KEEP_TOP 150 // what the top of the card keeps of the picture, of 256
+#define NP_FADE_KEEP_MIN 40	 // and the bottom edge
+#define NP_FADE_BRIGHT_FROM 90 // a sleeve brighter than this is dimmed further
+// The arrangement over the artwork, tighter than the plain card's so the
+// sleeve gets the room.
+#define NP_ART_PAD_VER 14
+// The transport over the artwork is light: thin glyphs, a small white disc.
+#define NP_ART_TRANSPORT_H 52
+#define NP_ART_PLAY 48
+#define NP_ART_SKIP 44
+#define NP_ART_SIDE 48
+#define NP_ART_SKIP_GLYPH 22 // previous / next, drawn at this size
+#define NP_ART_STAR_GLYPH 26
+#define NP_ART_KNOB_PAD 5	 // the position's knob: this much round the 4 px track
+#define NP_ART_SLEEVE_GAP 8
+#define NP_ART_SLEEVE_MAX 150
+#define NP_ART_SLEEVE_ROOMY 110 // below this, the album line goes to give the sleeve room
+#define NP_ART_SLEEVE_RADIUS 10
+// Ink over the faded artwork, which is dark in both themes.
+#define NP_ART_INK 0xF8FAFC
+#define NP_ART_INK_DIM 0xCBD5E1
+#define NP_ART_PLAY_INK 0x0F172A
 // The dimmest backlight level on the slider: 0 would put the backlight out.
 #define BRIGHTNESS_FLOOR 1
 
@@ -222,11 +253,26 @@ static uint32_t expand_begin_ms;
 static bool press_dragged;
 
 // The now-playing card's widgets.
-static lv_obj_t *np_sleeve;
-static cover_image_t np_cover;
+static lv_obj_t *np_art; // the sleeve filling the card, when there is one
+static bool np_has_art;
+static int np_card_w;
+static int np_card_h;
+static lv_obj_t *np_record; // the sleeve and the credits beside (or under) it
+static lv_obj_t *np_credits;
+static lv_obj_t *np_sleeve; // the sleeve over the artwork; the record glyph without
+static cover_image_t np_cover; // np_card_w square, dimmed and faded at the bottom
+static cover_image_t np_sleeve_img; // np_sleeve_size square, as it is
+static int np_sleeve_size = 88;
+static bool np_show_album = true; // room for the album line under the artist
 static char np_cover_path[512];
 static lv_obj_t *np_title;
 static lv_obj_t *np_artist;
+static lv_obj_t *np_album;
+static lv_obj_t *np_progress_row;
+static lv_obj_t *np_progress_bar; // a slider: drag it to seek
+static bool np_seeking;			  // a finger is on it
+static lv_obj_t *np_time_now;
+static lv_obj_t *np_time_total;
 static lv_obj_t *np_transport; // the row of buttons under them
 static lv_obj_t *np_play_btn;
 static lv_obj_t *np_play_icon;
@@ -279,9 +325,261 @@ static void refresh_repeat_icon(void) {
 		color = inactive;
 		break;
 	}
+	// Over the artwork it matches the star beside the transport: the same size,
+	// and white rather than grey while no mode is on. The accent still marks a
+	// mode that is.
+	if (np_has_art && color.red == inactive.red && color.green == inactive.green && color.blue == inactive.blue) {
+		color = lv_color_hex(NP_ART_INK);
+	}
 	lv_image_set_src(np_repeat_icon, glyph);
+	int native = (int)glyph->header.w;
+	lv_image_set_scale(np_repeat_icon, np_has_art && native > NP_ART_STAR_GLYPH
+										   ? (uint32_t)(LV_SCALE_NONE * NP_ART_STAR_GLYPH / native)
+										   : LV_SCALE_NONE);
 	lv_obj_set_style_image_recolor(np_repeat_icon, color, 0);
 	lv_obj_set_style_image_recolor_opa(np_repeat_icon, LV_OPA_COVER, 0);
+}
+
+static void style_controls_panel(void);
+static bool np_play_on_art; // the play disc is wearing the artwork look
+
+// Cuts the square down to the band the card shows, in place: the rows of the
+// middle moved to the top of the same buffer, and the picture told it is that
+// much shorter. The picture is then exactly the card's size, so the corners
+// LVGL rounds are the card's corners -- it rounds an image at the edges of the
+// picture, not of its box, and a square taller than the card had its rounded
+// corners above and below it, out of sight.
+static void np_crop_to_card(cover_image_t *img, int card_h) {
+	int h = (int)img->dsc.header.h;
+	if (!img->pixels || card_h <= 0 || card_h >= h) {
+		return;
+	}
+	int stride = img->dsc.header.stride ? (int)img->dsc.header.stride : (int)img->dsc.header.w * 2;
+	int y_off = (h - card_h) / 2;
+	memmove(img->pixels, img->pixels + (size_t)y_off * stride, (size_t)card_h * stride);
+	img->dsc.header.h = (uint32_t)card_h;
+	img->dsc.data_size = (uint32_t)card_h * stride;
+}
+
+// The dimming and the fade under the credits, baked into the artwork's own
+// pixels once per picture rather than drawn as a gradient every frame. Only
+// the band of the square that the card shows matters: NP_FADE_KEEP_TOP down to
+// NP_FADE_FROM_PCT, then easing down to NP_FADE_KEEP_MIN at the bottom edge,
+// dithered so the 16-bit panel shows no steps.
+static void np_bake_fade(cover_image_t *img, int card_h, int luma) {
+	static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+	if (!img->pixels || card_h < 2) {
+		return;
+	}
+	int w = (int)img->dsc.header.w;
+	int h = (int)img->dsc.header.h;
+	int stride = img->dsc.header.stride ? (int)img->dsc.header.stride / 2 : w;
+	// A bright sleeve is taken down further, so white ink reads on it too: by
+	// up to half for a white one.
+	int bright_keep = 256;
+	if (luma > NP_FADE_BRIGHT_FROM) {
+		bright_keep = 256 - (luma - NP_FADE_BRIGHT_FROM) * 128 / (255 - NP_FADE_BRIGHT_FROM);
+	}
+	int y_off = (h - card_h) / 2; // 0 once cropped to the card (np_crop_to_card)
+	int start = card_h * NP_FADE_FROM_PCT / 100;
+	int span = card_h - start;
+	for (int y = 0; y < h; y++) {
+		int cy = y - y_off;
+		int t = cy <= start ? 0 : (cy - start) * 256 / span;
+		if (t > 256) {
+			t = 256;
+		}
+		int curve = t * (t + 256) / 512; // 0..256, slow at first
+		int keep = NP_FADE_KEEP_TOP - curve * (NP_FADE_KEEP_TOP - NP_FADE_KEEP_MIN) / 256;
+		keep = keep * bright_keep / 256;
+		uint16_t *row = (uint16_t *)img->pixels + (size_t)y * stride;
+		for (int x = 0; x < w; x++) {
+			int dither = bayer[y & 3][x & 3] * 16 + 8;
+			uint16_t c = row[x];
+			unsigned r = (((c >> 11) & 0x1F) * keep + dither) >> 8;
+			unsigned g = (((c >> 5) & 0x3F) * keep + dither) >> 8;
+			unsigned b = ((c & 0x1F) * keep + dither) >> 8;
+			row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+		}
+	}
+}
+
+// A colour set on the object itself while `on`, and taken off again otherwise
+// so the theme's style shows through.
+static void np_local_color(lv_obj_t *obj, lv_style_prop_t prop, bool on, uint32_t hex) {
+	if (!obj) {
+		return;
+	}
+	if (on) {
+		lv_style_value_t value = {.color = lv_color_hex(hex)};
+		lv_obj_set_local_style_prop(obj, prop, value, 0);
+	} else {
+		lv_obj_remove_local_style_prop(obj, prop, 0);
+	}
+}
+
+// Two looks. With artwork the sleeve fills the card, the glyph goes, and the
+// credits, the position and the transport stand at the bottom over the fade,
+// in white, with a white play disc, whatever the theme. Without it the card is
+// the theme's plain one, as it always was.
+static void np_set_flat_size(lv_obj_t *btn, int size) {
+	if (btn && lv_obj_get_style_width(btn, 0) != size) {
+		lv_obj_set_size(btn, size, size);
+	}
+}
+
+static void np_apply_look(void) {
+	bool art = np_has_art;
+	if (np_card) {
+		if (art) {
+			lv_obj_set_style_border_opa(np_card, LV_OPA_TRANSP, 0);
+		} else {
+			lv_obj_remove_local_style_prop(np_card, LV_STYLE_BORDER_OPA, 0);
+		}
+		lv_obj_set_style_pad_ver(np_card, art ? NP_ART_PAD_VER : CARD_PADDING, 0);
+	}
+
+	// The sleeve above the credits, all centred, or the glyph beside them.
+	lv_obj_set_flex_flow(np_record, art ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(np_record, art ? LV_FLEX_ALIGN_CENTER : LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+						  LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_row(np_record, art ? NP_ART_SLEEVE_GAP : 0, 0);
+	lv_obj_set_height(np_record, art ? LV_SIZE_CONTENT : 96);
+	if (art) {
+		lv_obj_set_flex_grow(np_credits, 0);
+		lv_obj_set_width(np_credits, lv_pct(100));
+		lv_obj_set_style_pad_row(np_credits, 1, 0);
+	} else {
+		lv_obj_set_flex_grow(np_credits, 1);
+		lv_obj_set_style_pad_row(np_credits, 4, 0);
+	}
+
+	int sleeve = art ? np_sleeve_size : 88;
+	if (lv_obj_get_style_width(np_sleeve, 0) != sleeve) {
+		lv_obj_set_size(np_sleeve, sleeve, sleeve);
+	}
+	// Stretch, not centre, for the cover: it is made at exactly the box's size,
+	// and stretching recomputes the scale, where centring would keep the one
+	// the glyph's "contain" left behind and draw the cover shrunk.
+	lv_image_set_inner_align(np_sleeve, art ? LV_IMAGE_ALIGN_STRETCH : LV_IMAGE_ALIGN_CONTAIN);
+	lv_obj_set_style_radius(np_sleeve, art ? NP_ART_SLEEVE_RADIUS : 0, 0);
+	lv_obj_set_style_shadow_width(np_sleeve, art ? 22 : 0, 0);
+
+	const lv_font_t *fonts[3] = {art ? &font_ui_24_bold : &font_ui_26, art ? &font_ui_18 : &font_ui_22,
+								 art ? &font_ui_16 : &font_ui_18};
+	lv_obj_t *lines[3] = {np_title, np_artist, np_album};
+	for (int i = 0; i < 3; i++) {
+		if (lv_obj_get_style_text_font(lines[i], 0) != fonts[i]) {
+			lv_obj_set_style_text_font(lines[i], fonts[i], 0);
+			lv_obj_set_height(lines[i], lv_font_get_line_height(fonts[i]));
+		}
+		lv_obj_set_style_text_align(lines[i], art ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+	}
+	np_local_color(np_title, LV_STYLE_TEXT_COLOR, art, NP_ART_INK);
+	np_local_color(np_artist, LV_STYLE_TEXT_COLOR, art, NP_ART_INK_DIM);
+	np_local_color(np_album, LV_STYLE_TEXT_COLOR, art, NP_ART_INK_DIM);
+
+	// The transport a size smaller over the artwork.
+	lv_obj_set_height(np_transport, art ? NP_ART_TRANSPORT_H : NP_TRANSPORT_H);
+	lv_obj_set_style_pad_top(np_transport, art ? 0 : 10, 0);
+	np_set_flat_size(np_prev_btn, art ? NP_ART_SKIP : 76);
+	np_set_flat_size(np_next_btn, art ? NP_ART_SKIP : 76);
+	np_set_flat_size(np_play_btn, art ? NP_ART_PLAY : 84);
+	np_set_flat_size(np_repeat_btn, art ? NP_ART_SIDE : 56);
+	np_set_flat_size(np_star_btn, art ? NP_ART_SIDE : 56);
+	np_local_color(np_prev_icon, LV_STYLE_IMAGE_RECOLOR, art, NP_ART_INK);
+	np_local_color(np_next_icon, LV_STYLE_IMAGE_RECOLOR, art, NP_ART_INK);
+	// Thin glyphs over the artwork: the regular ones, drawn smaller. The star
+	// keeps its own glyph and colour logic (refresh), only its size changes.
+	lv_obj_t *const skips[] = {np_prev_icon, np_next_icon};
+	for (size_t i = 0; i < LV_ARRAYLEN(skips); i++) {
+		if (!skips[i]) {
+			continue;
+		}
+		int native = (int)icon_skip_back.header.w;
+		lv_image_set_scale(skips[i], art ? (uint32_t)(LV_SCALE_NONE * NP_ART_SKIP_GLYPH / native) : LV_SCALE_NONE);
+	}
+	if (np_star_icon) {
+		int native = (int)icon_star.header.w;
+		lv_image_set_scale(np_star_icon,
+						   art && native > NP_ART_STAR_GLYPH ? (uint32_t)(LV_SCALE_NONE * NP_ART_STAR_GLYPH / native)
+															 : LV_SCALE_NONE);
+	}
+	// The play disc's plain look is style_controls_panel()'s satin gradient; over
+	// the artwork it is a flat white disc instead, as on the player.
+	if (np_play_btn && np_play_icon) {
+		if (art) {
+			lv_obj_set_style_bg_color(np_play_btn, lv_color_hex(NP_ART_INK), 0);
+			lv_obj_set_style_bg_grad_dir(np_play_btn, LV_GRAD_DIR_NONE, 0);
+			lv_obj_set_style_image_recolor(np_play_icon, lv_color_hex(NP_ART_PLAY_INK), 0);
+		} else if (np_play_on_art) {
+			style_controls_panel();
+		}
+	}
+	np_play_on_art = art;
+}
+
+static void np_format_time(char *out, size_t size, double secs) {
+	if (!(secs > 0.0)) {
+		secs = 0.0;
+	} else if (secs > 359999.0) {
+		secs = 359999.0;
+	}
+	int total = (int)secs;
+	if (total >= 3600) {
+		snprintf(out, size, "%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60);
+	} else {
+		snprintf(out, size, "%d:%02d", total / 60, total % 60);
+	}
+}
+
+static void np_set_text(lv_obj_t *label, const char *text) {
+	if (strcmp(lv_label_get_text(label), text) != 0) {
+		lv_label_set_text(label, text);
+	}
+}
+
+// Dragging the knob: the time beside it follows the finger, and the track
+// jumps there when the finger lifts, as on the player.
+static void np_seek_cb(lv_event_t *e) {
+	lv_event_code_t code = lv_event_get_code(e);
+	device_state_t state;
+	device_state_get(&state);
+	double total = state.progress_total_secs;
+	double secs = total > 0.0 ? total * (double)lv_slider_get_value(np_progress_bar) / 1000.0 : 0.0;
+	if (code == LV_EVENT_PRESSED) {
+		np_seeking = true;
+	} else if (code == LV_EVENT_VALUE_CHANGED) {
+		char text[16];
+		np_format_time(text, sizeof(text), secs);
+		np_set_text(np_time_now, text);
+	} else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+		if (np_seeking && total > 0.0 && !state.live) {
+			device_state_seek(secs);
+		}
+		np_seeking = false;
+	}
+}
+
+// The position under the credits, on the artwork only: a track with a length,
+// not a stream.
+static void np_refresh_progress(const device_state_t *state) {
+	bool shown = np_has_art && !state->live && state->current_file[0] && state->progress_total_secs > 0.0;
+	lv_obj_set_hidden(np_progress_row, !shown);
+	if (!shown) {
+		return;
+	}
+	char text[16];
+	if (!np_seeking) {
+		// Never pull the knob out from under a finger.
+		double ratio = state->progress_current_secs / state->progress_total_secs;
+		ratio = ratio < 0.0 ? 0.0 : ratio > 1.0 ? 1.0 : ratio;
+		lv_slider_set_value(np_progress_bar, (int32_t)(ratio * 1000.0 + 0.5), LV_ANIM_OFF);
+		np_format_time(text, sizeof(text), state->progress_current_secs);
+		np_set_text(np_time_now, text);
+	}
+	np_format_time(text, sizeof(text), state->progress_total_secs);
+	np_set_text(np_time_total, text);
 }
 
 static void refresh_now_playing_card(void) {
@@ -290,14 +588,43 @@ static void refresh_now_playing_card(void) {
 
 	const char *path = state.live ? state.live_cover : state.current_file;
 	if (strcmp(np_cover_path, path)) {
+		// Let go of the pixels before freeing them.
+		lv_image_set_src(np_art, NULL);
+		lv_obj_set_hidden(np_art, true);
 		lv_image_set_src(np_sleeve, ribbon_icon_variant(&icon_atelier_record, theme_is_dark()));
+		np_has_art = false;
 		lv_image_cache_drop(&np_cover.dsc);
 		cover_free(&np_cover);
+		lv_image_cache_drop(&np_sleeve_img.dsc);
+		cover_free(&np_sleeve_img);
 		snprintf(np_cover_path, sizeof(np_cover_path), "%s", path);
 	}
-	if (!np_cover.pixels && player_cover_image(path) && player_cover_copy(88, &np_cover, NULL)) {
-		lv_image_set_src(np_sleeve, &np_cover.dsc);
+	// The player's own cover twice: scaled to the card's width, a square whose
+	// middle band fills the card, and at the sleeve's size, sharp, above the
+	// credits.
+	if (!np_cover.pixels && player_cover_image(path) && player_cover_copy(np_card_w, &np_cover, NULL)) {
+		if (player_cover_copy(np_sleeve_size, &np_sleeve_img, NULL)) {
+			np_crop_to_card(&np_cover, np_card_h);
+			np_bake_fade(&np_cover, np_card_h, cover_mean_luma(&np_sleeve_img));
+			lv_image_cache_drop(&np_cover.dsc);
+			lv_image_set_src(np_art, &np_cover.dsc);
+			lv_obj_set_hidden(np_art, false);
+			lv_image_cache_drop(&np_sleeve_img.dsc);
+			lv_image_set_src(np_sleeve, &np_sleeve_img.dsc);
+			np_has_art = true;
+		} else {
+			cover_free(&np_cover);
+		}
 	}
+	np_apply_look();
+	np_refresh_progress(&state);
+
+	// The record under the artist, over the artwork, when the track says which
+	// it is.
+	const char *album =
+		np_has_art && np_show_album && !state.live && state.current_file[0] ? state.metadata.album : "";
+	scrolltext_set(np_album, album);
+	lv_obj_set_hidden(np_album, album[0] == '\0');
 
 	if (state.live) {
 		// A radio: the station on the first line, what it reports on air on the
@@ -319,7 +646,10 @@ static void refresh_now_playing_card(void) {
 
 	// A live stream cannot be paused, so on a radio the button becomes the stop
 	// the player also shows.
-	const lv_image_dsc_t *glyph = state.status == AUDIO_STATUS_PLAYING ? &icon_pause_large : &icon_play_large;
+	// Over the artwork the disc is smaller, and so is its glyph.
+	bool playing = state.status == AUDIO_STATUS_PLAYING;
+	const lv_image_dsc_t *glyph = np_has_art ? (playing ? &icon_pause_small : &icon_play_small)
+											 : (playing ? &icon_pause_large : &icon_play_large);
 	if (state.live && state.status == AUDIO_STATUS_PLAYING) {
 		glyph = &icon_stop;
 	}
@@ -437,7 +767,8 @@ static void refresh_now_playing_card(void) {
 		fav = state.current_file[0] && library_fav_contains(state.current_file);
 	}
 	lv_image_set_src(np_star_icon, fav ? &icon_star_filled : &icon_star);
-	lv_obj_set_style_image_recolor(np_star_icon, fav ? lv_color_make(246, 211, 45) : lv_color_make(150, 150, 150), 0);
+	lv_color_t star_off = np_has_art ? lv_color_hex(NP_ART_INK) : lv_color_make(150, 150, 150);
+	lv_obj_set_style_image_recolor(np_star_icon, fav ? lv_color_make(246, 211, 45) : star_off, 0);
 	lv_obj_set_style_image_recolor_opa(np_star_icon, LV_OPA_COVER, 0);
 
 	refresh_repeat_icon();
@@ -644,6 +975,10 @@ static void style_controls_panel(void) {
 	lv_obj_set_style_bg_grad_dir(np_play_btn, LV_GRAD_DIR_VER, 0);
 	lv_obj_set_style_image_recolor(np_play_icon, theme_get_accent() ? pal->accent_ink :
 								 lv_color_hex(pal->dark ? 0x24223B : 0xFFFFFF), 0);
+	np_play_on_art = false;
+	if (np_has_art) {
+		np_apply_look(); // the theme changed under the artwork: keep the white disc
+	}
 }
 
 static void panel_prepare(void) {
@@ -2308,10 +2643,45 @@ void quickpanel_init(gui_config_t *cfg) {
 	np_card = make_card(panel, card_w, card_h, top_inset + card_h + CARD_GAP);
 	lv_obj_set_flex_flow(np_card, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(np_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_gap(np_card, 6, 0);
+	lv_obj_set_style_pad_gap(np_card, NP_ROW_GAP, 0);
 	lv_obj_add_event_cb(np_card, np_card_clicked_cb, LV_EVENT_CLICKED, NULL);
 
+	np_card_w = card_w;
+	np_card_h = card_h;
+	// What the arrangement over the artwork needs besides the sleeve: the
+	// padding, the credits, the position, the transport and the gaps between.
+	// The sleeve gets the rest; on a short panel the album line goes first.
+	int credits_h = lv_font_get_line_height(&font_ui_24_bold) + lv_font_get_line_height(&font_ui_18) + 1;
+	int album_h = lv_font_get_line_height(&font_ui_16) + 1;
+	int fixed = 2 * NP_ART_PAD_VER + NP_ART_SLEEVE_GAP + credits_h + NP_PROGRESS_H + NP_ART_TRANSPORT_H +
+				2 * NP_ROW_GAP + 4;
+	np_sleeve_size = card_h - fixed - album_h;
+	np_show_album = np_sleeve_size >= NP_ART_SLEEVE_ROOMY;
+	if (!np_show_album) {
+		np_sleeve_size += album_h;
+	}
+	if (np_sleeve_size > NP_ART_SLEEVE_MAX) {
+		np_sleeve_size = NP_ART_SLEEVE_MAX;
+	}
+	if (np_sleeve_size < 64) {
+		np_sleeve_size = 64;
+	}
+
+	// The sleeve fills the card edge to edge, under everything on it, drawn
+	// with the card's own corners. Centred, so the card's padding does not push
+	// it off; the square is as wide as the card and taller, and the card shows
+	// its middle.
+	np_art = lv_image_create(np_card);
+	lv_obj_set_ignore_layout(np_art, true);
+	lv_obj_set_size(np_art, card_w, card_h);
+	lv_obj_center(np_art);
+	lv_obj_set_style_radius(np_art, THEME_RADIUS_CARD, 0);
+	lv_image_set_inner_align(np_art, LV_IMAGE_ALIGN_CENTER);
+	lv_obj_set_clickable(np_art, false);
+	lv_obj_set_hidden(np_art, true);
+
 	lv_obj_t *record = lv_obj_create(np_card);
+	np_record = record;
 	lv_obj_remove_style_all(record);
 	lv_obj_set_size(record, lv_pct(100), 96);
 	lv_obj_set_clickable(record, false);
@@ -2323,8 +2693,12 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_size(np_sleeve, 88, 88);
 	theme_bind_artwork(np_sleeve, &icon_atelier_record);
 	lv_image_set_inner_align(np_sleeve, LV_IMAGE_ALIGN_CONTAIN);
+	lv_obj_set_style_shadow_color(np_sleeve, lv_color_black(), 0);
+	lv_obj_set_style_shadow_opa(np_sleeve, LV_OPA_60, 0);
+	lv_obj_set_style_shadow_offset_y(np_sleeve, 6, 0);
 	lv_obj_set_clickable(np_sleeve, false);
 	lv_obj_t *credits = lv_obj_create(record);
+	np_credits = credits;
 	lv_obj_remove_style_all(credits);
 	lv_obj_set_height(credits, LV_SIZE_CONTENT);
 	lv_obj_set_flex_grow(credits, 1);
@@ -2348,9 +2722,66 @@ void quickpanel_init(gui_config_t *cfg) {
 	lv_obj_set_style_text_align(np_artist, LV_TEXT_ALIGN_LEFT, 0);
 	scrolltext_apply(np_artist);
 
+	np_album = lv_label_create(credits);
+	lv_obj_set_width(np_album, lv_pct(100));
+	lv_obj_set_height(np_album, lv_font_get_line_height(&font_ui_18));
+	lv_obj_add_style(np_album, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(np_album, &font_ui_18, 0);
+	lv_obj_set_style_text_align(np_album, LV_TEXT_ALIGN_LEFT, 0);
+	scrolltext_apply(np_album);
+	lv_obj_set_hidden(np_album, true);
+
+	// Where the track is, between the credits and the transport, on the
+	// artwork only.
+	np_progress_row = lv_obj_create(np_card);
+	lv_obj_remove_style_all(np_progress_row);
+	lv_obj_set_size(np_progress_row, lv_pct(100), NP_PROGRESS_H);
+	lv_obj_set_clickable(np_progress_row, false);
+	lv_obj_set_scrollable(np_progress_row, false);
+	lv_obj_set_flex_flow(np_progress_row, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(np_progress_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(np_progress_row, 10, 0);
+	lv_obj_set_style_pad_top(np_progress_row, 4, 0);
+	lv_obj_set_hidden(np_progress_row, true);
+
+	np_time_now = lv_label_create(np_progress_row);
+	lv_label_set_text(np_time_now, "0:00");
+	lv_obj_set_style_text_font(np_time_now, &font_ui_14, 0);
+	lv_obj_set_style_text_color(np_time_now, lv_color_hex(NP_ART_INK_DIM), 0);
+
+	// A slider, so a finger can take the knob and seek. It does not pass its
+	// presses on to the sheet (a slider's default, as the brightness one), so
+	// dragging along it never pulls the panel.
+	np_progress_bar = lv_slider_create(np_progress_row);
+	lv_obj_set_size(np_progress_bar, 1, 4);
+	lv_obj_set_flex_grow(np_progress_bar, 1);
+	lv_slider_set_range(np_progress_bar, 0, 1000);
+	lv_obj_set_style_radius(np_progress_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+	lv_obj_set_style_radius(np_progress_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+	lv_obj_set_style_bg_color(np_progress_bar, lv_color_hex(NP_ART_INK), LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(np_progress_bar, LV_OPA_30, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(np_progress_bar, lv_color_hex(NP_ART_INK), LV_PART_INDICATOR);
+	lv_obj_set_style_bg_opa(np_progress_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+	lv_obj_set_style_radius(np_progress_bar, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+	lv_obj_set_style_bg_color(np_progress_bar, lv_color_hex(NP_ART_INK), LV_PART_KNOB);
+	lv_obj_set_style_bg_opa(np_progress_bar, LV_OPA_COVER, LV_PART_KNOB);
+	lv_obj_set_style_pad_all(np_progress_bar, NP_ART_KNOB_PAD, LV_PART_KNOB);
+	lv_obj_set_style_border_width(np_progress_bar, 0, LV_PART_KNOB);
+	lv_obj_set_style_shadow_width(np_progress_bar, 0, LV_PART_KNOB);
+	lv_obj_set_ext_click_area(np_progress_bar, 14); // a 4 px track is a hard target
+	lv_obj_add_event_cb(np_progress_bar, np_seek_cb, LV_EVENT_PRESSED, NULL);
+	lv_obj_add_event_cb(np_progress_bar, np_seek_cb, LV_EVENT_VALUE_CHANGED, NULL);
+	lv_obj_add_event_cb(np_progress_bar, np_seek_cb, LV_EVENT_RELEASED, NULL);
+	lv_obj_add_event_cb(np_progress_bar, np_seek_cb, LV_EVENT_PRESS_LOST, NULL);
+
+	np_time_total = lv_label_create(np_progress_row);
+	lv_label_set_text(np_time_total, "0:00");
+	lv_obj_set_style_text_font(np_time_total, &font_ui_14, 0);
+	lv_obj_set_style_text_color(np_time_total, lv_color_hex(NP_ART_INK_DIM), 0);
+
 	lv_obj_t *transport = lv_obj_create(np_card);
 	np_transport = transport;
-	lv_obj_set_size(transport, lv_pct(100), 96);
+	lv_obj_set_size(transport, lv_pct(100), NP_TRANSPORT_H);
 	lv_obj_set_style_bg_opa(transport, 0, 0);
 	lv_obj_set_style_border_width(transport, 0, 0);
 	lv_obj_set_style_pad_all(transport, 0, 0);

@@ -1,5 +1,6 @@
 #include "clocklabel.h"
 
+#include <string.h>
 #include <time.h>
 
 #include "src/system/device/clock.h"
@@ -48,7 +49,11 @@ void clocklabel_refresh(lv_obj_t *label) {
 		localtime_r(&now, &local);
 		clock_format_hm_parts(time_text, sizeof(time_text), suffix_text, sizeof(suffix_text), local.tm_hour, local.tm_min);
 	}
-	lv_label_set_text(label, time_text);
+	// Called every second for a text that changes once a minute, and setting a
+	// label to what it already says still redraws it.
+	if (strcmp(lv_label_get_text(label), time_text) != 0) {
+		lv_label_set_text(label, time_text);
+	}
 	if (!suffix) {
 		return;
 	}
@@ -58,11 +63,19 @@ void clocklabel_refresh(lv_obj_t *label) {
 		lv_obj_set_style_pad_right(label, 0, 0);
 		return;
 	}
-	lv_label_set_text(suffix, suffix_text);
+	if (strcmp(lv_label_get_text(suffix), suffix_text) != 0) {
+		lv_label_set_text(suffix, suffix_text);
+	}
 	lv_point_t time_size, suffix_size;
 	lv_text_get_size(&time_size, time_text, lv_obj_get_style_text_font(label, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
 	lv_text_get_size(&suffix_size, suffix_text, lv_obj_get_style_text_font(suffix, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-	lv_obj_set_x(suffix, time_size.x + SUFFIX_GAP_PX);
-	lv_obj_set_style_pad_right(label, SUFFIX_GAP_PX + suffix_size.x, 0);
+	// Styles invalidate on every set too; compared after measuring, so a changed
+	// font still moves the suffix.
+	if (lv_obj_get_style_x(suffix, 0) != time_size.x + SUFFIX_GAP_PX) {
+		lv_obj_set_x(suffix, time_size.x + SUFFIX_GAP_PX);
+	}
+	if (lv_obj_get_style_pad_right(label, 0) != SUFFIX_GAP_PX + suffix_size.x) {
+		lv_obj_set_style_pad_right(label, SUFFIX_GAP_PX + suffix_size.x, 0);
+	}
 	lv_obj_set_hidden(suffix, false);
 }

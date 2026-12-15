@@ -2,6 +2,9 @@
 
 #include <limits.h>
 
+#include "lvgl/lvgl.h"
+#include "lvgl/src/misc/cache/instance/lv_image_cache.h"
+
 #include "src/system/library/playlists.h"
 
 #include <stdio.h>
@@ -106,6 +109,7 @@ lv_obj_t *medialist_albums_screen;
 // large as the width allows, and under it the title, the artist, the genre and
 // the year. It scrolls away with the rows.
 #define HEAD_COVER_SIZE 300
+#define HEAD_COVER_RADIUS 18
 #define HEAD_GAP 24		// between the head and the first row (or heading)
 #define HEAD_TITLE_LINES 2
 // The three ways to start the record, in a row under the year: shuffle, play
@@ -137,6 +141,15 @@ lv_obj_t *medialist_albums_screen;
 // layout: one picture at the top says whose record it is, and the twelve
 // beneath it would only say it again.
 #define TRACKNO_WIDTH 44
+
+// The page over the blurred sleeve: always written in white, so it reads on a
+// light record as well as a dark one, the rows a faint frost of white over
+// the picture, and the bars kept dark enough for the ink.
+#define BACKDROP_INK_DIM 0xD4DAE3
+#define BACKDROP_ROW_OPA 26		  // a row: white this see-through, over the blur
+#define BACKDROP_ROW_PRESSED_OPA 56
+#define BACKDROP_BAR_LUMA_MAX 56  // the darkest the bars' colour is allowed to be pushed
+#define BACKDROP_SCRIM_FROM 90	  // a sleeve brighter than this gets its blur darkened further
 
 // ---------------------------------------------------------------------------
 // The A-Z strip
@@ -309,6 +322,11 @@ typedef struct {
 	lv_obj_t *sel_blur; // behind the corner in selection mode, over the cover
 	// The page in the sleeve's colours (see TINT_LIGHT_FROM), and those colours.
 	bool tinted;
+	// A soft blur of the head's sleeve behind the whole page, under the list,
+	// with the rows frosted over it. Built once the sleeve arrives.
+	lv_obj_t *backdrop;
+	cover_image_t backdrop_img;
+	bool has_backdrop;
 	lv_color_t tint_bg;		 // the page
 	lv_color_t tint_ink;	 // what is written on it
 	lv_color_t tint_dim;	 // ...the quieter lines
@@ -425,7 +443,9 @@ static int artist_lists = MEDIALIST_ARTIST_ALL;
 
 // "Alternative album view": an album's tracks open under a head with its cover,
 // title, artist, genre and year, and the rows carry track numbers instead of
-// covers. Off by default.
+// covers. A playlist opens under the same head, its first track's cover and its
+// name, with the rows keeping their own covers (a playlist mixes records). On
+// by default.
 static bool album_head;
 
 // Both are read on first use rather than in medialist_init(): the music
@@ -443,7 +463,7 @@ static void load_view_settings(void) {
 	quality_badges = config_get_int("library", "quality_badges", 0) != 0;
 	show_artist = config_get_int("library", "show_artist", 0) != 0;
 	go_to_current = config_get_int("library", "go_to_current", 0) != 0;
-	album_head = config_get_int("library", "album_head", 0) != 0;
+	album_head = config_get_int("library", "album_head", 1) != 0;
 	allow_delete = config_get_int("library", "allow_delete", 0) != 0;
 	artist_lists = (int)config_get_int("library", "artist_lists", artist_lists);
 }
@@ -598,6 +618,8 @@ static void index_rebuild(panel_t *p, bool enabled, bool descending);
 static void row_drop_thumb(panel_t *p, row_t *row);
 static void album_places_load(panel_t *p);
 static bool panel_is_album(const panel_t *p);
+static bool panel_is_playlist(const panel_t *p);
+static void head_update_meta(panel_t *p);
 static bool head_poll(panel_t *p);
 static bool head_from_player(panel_t *p, const char *first_path);
 static int body_height(const panel_t *p);
@@ -650,6 +672,7 @@ static void panel_refresh_stale(panel_t *p) {
 	if (panel_is_album(p)) {
 		album_places_load(p);
 	}
+	head_update_meta(p);
 	lv_obj_set_height(p->body, body_height(p));
 	if (p->count == 0) {
 		lv_obj_set_hidden(p->empty, false);
@@ -845,6 +868,10 @@ static int body_height(const panel_t *p) { return p->count > 0 ? row_y(p, p->cou
 static bool panel_is_album(const panel_t *p) {
 	return !p->from_paths && p->kind == LIBRARY_LIST_TRACKS && p->filter == LIBRARY_FILTER_ALBUM;
 }
+
+// One of the user's own playlists, read from the index: the other list that
+// opens under the head.
+static bool panel_is_playlist(const panel_t *p) { return !p->from_paths && p->kind == LIBRARY_LIST_PLAYLIST; }
 
 // What a row shows before its artwork arrives, or instead of it. One glyph per
 // kind of name, rather than the same icon on every row: these lists are about
@@ -4247,6 +4274,88 @@ static bool tint_from_cover(panel_t *p) {
 	return true;
 }
 
+// A bright sleeve blurs to a bright page, and white ink on it is faint: the
+// blur is taken down further the brighter the record, once, into its pixels,
+// rather than with a recolour that would cost every frame of a scroll.
+static void backdrop_scrim(cover_image_t *img, int luma) {
+	if (!img->pixels || luma <= BACKDROP_SCRIM_FROM) {
+		return;
+	}
+	// 256 at the threshold, down to about half for a white sleeve.
+	int keep = 256 - (luma - BACKDROP_SCRIM_FROM) * 128 / (255 - BACKDROP_SCRIM_FROM);
+	int w = (int)img->dsc.header.w;
+	int h = (int)img->dsc.header.h;
+	int stride = img->dsc.header.stride ? (int)img->dsc.header.stride / 2 : w;
+	for (int y = 0; y < h; y++) {
+		uint16_t *row = (uint16_t *)img->pixels + (size_t)y * stride;
+		for (int x = 0; x < w; x++) {
+			uint16_t c = row[x];
+			unsigned r = ((c >> 11) & 0x1F) * keep >> 8;
+			unsigned g = ((c >> 5) & 0x3F) * keep >> 8;
+			unsigned b = (c & 0x1F) * keep >> 8;
+			row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+		}
+	}
+}
+
+static void backdrop_drop(panel_t *p) {
+	if (p->backdrop) {
+		lv_image_set_src(p->backdrop, NULL); // let go of the pixels first
+		lv_obj_set_hidden(p->backdrop, true);
+	}
+	if (p->has_backdrop) {
+		lv_image_cache_drop(&p->backdrop_img.dsc);
+		cover_free(&p->backdrop_img);
+		p->has_backdrop = false;
+	}
+}
+
+// The soft blur of the head's sleeve behind the whole page, and the page's
+// colours for it: white ink, frosted rows, and bars in the sleeve's colour
+// taken dark enough to write white on. The blur stays where it is while the
+// list scrolls over it. False, and the flat page in the sleeve's colour, when
+// there is no picture or no memory for one.
+static bool backdrop_build(panel_t *p) {
+	backdrop_drop(p);
+	if (!p->head_has_cover) {
+		return false;
+	}
+	int w = (int)p->cfg->screen_width;
+	int h = (int)p->cfg->screen_height;
+	if (!p->backdrop) {
+		p->backdrop = lv_image_create(p->screen);
+		lv_obj_set_size(p->backdrop, w, h);
+		lv_obj_set_pos(p->backdrop, 0, 0);
+		lv_image_set_inner_align(p->backdrop, LV_IMAGE_ALIGN_CENTER);
+		lv_obj_set_clickable(p->backdrop, false);
+		lv_obj_set_hidden(p->backdrop, true);
+	}
+	if (!cover_blur_fill_dark(&p->head_image, w, h, &p->backdrop_img)) {
+		return false;
+	}
+	backdrop_scrim(&p->backdrop_img, cover_mean_luma(&p->head_image));
+	p->has_backdrop = true;
+	lv_image_cache_drop(&p->backdrop_img.dsc);
+	lv_image_set_src(p->backdrop, &p->backdrop_img.dsc);
+	lv_obj_set_hidden(p->backdrop, false);
+	lv_obj_move_background(p->backdrop);
+
+	lv_color_t base = p->tinted ? p->tint_bg : lv_color_hex(0x1A1F2B);
+	int luma = tint_luma(base);
+	if (luma > BACKDROP_BAR_LUMA_MAX) {
+		base = lv_color_make((uint8_t)(base.red * BACKDROP_BAR_LUMA_MAX / luma),
+							 (uint8_t)(base.green * BACKDROP_BAR_LUMA_MAX / luma),
+							 (uint8_t)(base.blue * BACKDROP_BAR_LUMA_MAX / luma));
+	}
+	p->tint_bg = base;
+	p->tint_ink = lv_color_white();
+	p->tint_dim = lv_color_hex(BACKDROP_INK_DIM);
+	p->tint_card = lv_color_white();
+	p->tint_pressed = lv_color_white();
+	p->tinted = true;
+	return true;
+}
+
 // The head's own parts, in the sleeve's colours or the theme's.
 static void head_paint(panel_t *p) {
 	if (!p->head) {
@@ -4286,8 +4395,16 @@ static void page_paint(panel_t *p) {
 	local_color(p->head_bar, LV_STYLE_BG_COLOR, 0, t, p->tint_bg);
 	local_color(p->title_label, LV_STYLE_TEXT_COLOR, 0, t, p->tint_ink);
 
+	bool frosted = p->has_backdrop;
 	for (int i = 0; i < ROW_POOL; i++) {
 		row_t *row = &p->rows[i];
+		if (frosted) {
+			lv_obj_set_style_bg_opa(row->button, BACKDROP_ROW_OPA, 0);
+			lv_obj_set_style_bg_opa(row->button, BACKDROP_ROW_PRESSED_OPA, LV_STATE_PRESSED);
+		} else {
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_BG_OPA, 0);
+			lv_obj_remove_local_style_prop(row->button, LV_STYLE_BG_OPA, LV_STATE_PRESSED);
+		}
 		local_color(row->button, LV_STYLE_BG_COLOR, 0, t, p->tint_card);
 		local_color(row->button, LV_STYLE_BG_COLOR, LV_STATE_PRESSED, t, p->tint_pressed);
 		local_color(row->label, LV_STYLE_TEXT_COLOR, 0, t, p->tint_ink);
@@ -4365,7 +4482,9 @@ static void head_clear(panel_t *p) {
 	if (p->sel_blur) {
 		lv_obj_set_hidden(p->sel_blur, true);
 	}
-	if (p->tinted) {
+	bool had_backdrop = p->has_backdrop;
+	backdrop_drop(p);
+	if (p->tinted || had_backdrop) {
 		p->tinted = false;
 		page_paint(p);
 	}
@@ -4484,14 +4603,51 @@ static lv_obj_t *head_play_button(lv_obj_t *parent, lv_event_cb_t cb, panel_t *p
 	return button;
 }
 
+// The line under the artist: the genre and the year of a record, then how
+// many tracks the list holds -- "Alternative · 2023 · 12 tracks".
+static void head_meta_text(const panel_t *p, const library_album_info_t *info, char *out, size_t size) {
+	char count[64];
+	snprintf(count, sizeof(count), tr(p->count == 1 ? "playlist_track_2" : "playlist_tracks"), p->count);
+	const char *dot = " \xC2\xB7 ";
+	if (info && info->genre[0] && info->year > 0) {
+		snprintf(out, size, "%s%s%d%s%s", info->genre, dot, info->year, dot, count);
+	} else if (info && info->genre[0]) {
+		snprintf(out, size, "%s%s%s", info->genre, dot, count);
+	} else if (info && info->year > 0) {
+		snprintf(out, size, "%d%s%s", info->year, dot, count);
+	} else {
+		snprintf(out, size, "%s", count);
+	}
+}
+
+// The count again after the list was read afresh: a track taken out of a
+// playlist, or a rescan that found another on the record.
+static void head_update_meta(panel_t *p) {
+	if (!p->head || !p->head_meta) {
+		return;
+	}
+	library_album_info_t info;
+	memset(&info, 0, sizeof(info));
+	if (panel_is_album(p)) {
+		library_album_info(p->filter_value, &info);
+	}
+	char meta[240];
+	head_meta_text(p, &info, meta, sizeof(meta));
+	lv_label_set_text(p->head_meta, meta);
+}
+
 // The head above an album's tracks: its cover, title, artist, genre and year,
 // and the three ways to start it. Built for the album being opened and thrown
 // away with it.
 static void head_build(panel_t *p) {
 	head_clear(p);
 
+	bool album = panel_is_album(p);
 	library_album_info_t info;
-	library_album_info(p->filter_value, &info);
+	memset(&info, 0, sizeof(info));
+	if (album) {
+		library_album_info(p->filter_value, &info);
+	}
 
 	int width = (int)p->cfg->screen_width - 2 * (int)p->cfg->padding;
 
@@ -4532,27 +4688,27 @@ static void head_build(panel_t *p) {
 	lv_obj_add_style(p->head_cover, &theme_style_icon, 0);
 	lv_obj_set_style_image_recolor_opa(p->head_cover, LV_OPA_COVER, 0);
 	lv_obj_set_clickable(p->head_cover, false);
-	lv_obj_set_style_margin_bottom(p->head_cover, 10, 0);
+	lv_obj_set_style_margin_bottom(p->head_cover, 14, 0);
+	// Rounded like the cards under it, and lifted off the page by a soft
+	// shadow, so the sleeve reads as the object the page is about.
+	lv_obj_set_style_radius(p->head_cover, HEAD_COVER_RADIUS, 0);
+	lv_obj_set_style_clip_corner(p->head_cover, true, 0);
+	lv_obj_set_style_shadow_width(p->head_cover, 32, 0);
+	lv_obj_set_style_shadow_offset_y(p->head_cover, 10, 0);
+	lv_obj_set_style_shadow_color(p->head_cover, lv_color_black(), 0);
+	lv_obj_set_style_shadow_opa(p->head_cover, LV_OPA_40, 0);
 
-	p->head_title = head_line(p->head, width, p->title, &font_ui_28, HEAD_TITLE_LINES);
+	p->head_title = head_line(p->head, width, p->title, &font_ui_28_bold, HEAD_TITLE_LINES);
 	lv_obj_add_style(p->head_title, &theme_style_text, 0);
 
 	if (info.artist[0]) {
-		p->head_artist = head_line(p->head, width, info.artist, &font_ui_24, 1);
+		p->head_artist = head_line(p->head, width, info.artist, &font_ui_22, 1);
 	}
 
-	char meta[200] = "";
-	if (info.genre[0] && info.year > 0) {
-		snprintf(meta, sizeof(meta), "%s \xC2\xB7 %d", info.genre, info.year);
-	} else if (info.genre[0]) {
-		snprintf(meta, sizeof(meta), "%s", info.genre);
-	} else if (info.year > 0) {
-		snprintf(meta, sizeof(meta), "%d", info.year);
-	}
-	if (meta[0]) {
-		p->head_meta = head_line(p->head, width, meta, &font_ui_20, 1);
-		lv_obj_add_style(p->head_meta, &theme_style_text_dim, 0);
-	}
+	char meta[240];
+	head_meta_text(p, &info, meta, sizeof(meta));
+	p->head_meta = head_line(p->head, width, meta, &font_ui_18, 1);
+	lv_obj_add_style(p->head_meta, &theme_style_text_dim, 0);
 
 	lv_obj_t *buttons = lv_obj_create(p->head);
 	lv_obj_remove_style_all(buttons);
@@ -4624,14 +4780,12 @@ static void head_show_image(panel_t *p, const cover_image_t *image) {
 	lv_obj_set_style_image_recolor_opa(p->head_cover, LV_OPA_TRANSP, 0);
 	lv_obj_set_style_bg_opa(p->head_cover, LV_OPA_TRANSP, 0);
 	lv_image_set_src(p->head_cover, &p->head_image.dsc);
-	if (tint_from_cover(p)) {
-		p->tinted = true;
-		page_paint(p);
-	} else if (p->tinted) {
-		// A picture with no colour to give, in place of one that had.
-		p->tinted = false;
-		page_paint(p);
-	}
+	// The sleeve's colour first, for the bars; then the blur over the page,
+	// which takes the ink over. A picture with no colour to give still gets
+	// its blur.
+	p->tinted = tint_from_cover(p);
+	backdrop_build(p);
+	page_paint(p);
 }
 
 // The player's picture at the head, when the record is the one playing. True
@@ -4639,6 +4793,9 @@ static void head_show_image(panel_t *p, const cover_image_t *image) {
 // is to come; false when the first track's own is still to be loaded, which
 // then takes its place if it turns out to be another.
 static bool head_from_player(panel_t *p, const char *first_path) {
+	if (!panel_is_album(p)) {
+		return false; // a playlist's picture is its first track's, loaded below
+	}
 	device_state_t state;
 	device_state_get(&state);
 	char album[256];
@@ -4723,13 +4880,19 @@ static void album_extras_clear(panel_t *p) {
 // one disc, and the head when the alternative album view is on. The head
 // first, because the headings are placed under it.
 static void album_extras_build(panel_t *p) {
-	if (!panel_is_album(p)) {
+	bool album = panel_is_album(p);
+	// An empty playlist keeps its plain page: the note saying it is empty
+	// stands where the head would.
+	bool playlist = panel_is_playlist(p) && p->count > 0;
+	if (!album && !playlist) {
 		return;
 	}
 	if (album_head) {
 		head_build(p);
 	}
-	album_places_load(p);
+	if (album) {
+		album_places_load(p);
+	}
 
 	// Building the head moves the list up to the status bar. On a list that
 	// was scrolled to its end, LVGL pulls the scroll back to fit, and the
@@ -4759,7 +4922,7 @@ void medialist_set_album_head(bool on) {
 	// An album left open behind the settings is laid out again, so going back
 	// to it shows the change rather than the layout it was opened with.
 	panel_t *p = &panel_tracks;
-	if (!p->rows[0].button || !panel_is_album(p) || !p->ix) {
+	if (!p->rows[0].button || !(panel_is_album(p) || panel_is_playlist(p)) || !p->ix) {
 		return;
 	}
 	for (int i = 0; i < ROW_POOL; i++) {
@@ -4768,7 +4931,7 @@ void medialist_set_album_head(bool on) {
 	}
 	// circle-play only without the head, whose buttons stand in for it.
 	show_corner(p->play_btn, !on);
-	p->corner_slots = on ? 0 : 1;
+	p->corner_slots = (on ? 0 : 1) + (panel_is_playlist(p) ? 1 : 0); // a playlist keeps its reorder button
 	settingsrow_title_corner_slots(p->title_label, p->cfg, p->corner_slots);
 	album_extras_clear(p);
 	album_extras_build(p);
@@ -5020,9 +5183,11 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 					  (filter == LIBRARY_FILTER_NONE || filter == LIBRARY_FILTER_ARTIST ||
 					   filter == LIBRARY_FILTER_ALBUM_ARTIST || filter == LIBRARY_FILTER_ALBUM));
 
-	// One album under the head: the head's own buttons are the circle-play
-	// menu's choices, so the corner does not offer them a second time.
-	if (album_head && kind == LIBRARY_LIST_TRACKS && filter == LIBRARY_FILTER_ALBUM) {
+	// One album or a playlist under the head: the head's own buttons are the
+	// circle-play menu's choices, so the corner does not offer them a second
+	// time. (An empty playlist has no head, and nothing to play either.)
+	if (album_head && ((kind == LIBRARY_LIST_TRACKS && filter == LIBRARY_FILTER_ALBUM) ||
+					   kind == LIBRARY_LIST_PLAYLIST)) {
 		want_play = false;
 	}
 
@@ -5251,8 +5416,12 @@ void medialist_playlist_renamed(const char *old_name, const char *new_name) {
 		snprintf(p->signature, sizeof(p->signature), "%d|%d|%s", (int)p->kind, (int)p->filter, new_name);
 	}
 	// The heading is the playlist's name here, and the list is still on screen
-	// behind the page the rename was typed on.
-	lv_label_set_text(p->title_label, new_name);
+	// behind the page the rename was typed on. Under the head the name is the
+	// head's own title, and the heading stays empty until that scrolls away.
+	if (p->head && p->head_title) {
+		lv_label_set_text(p->head_title, new_name);
+	}
+	lv_label_set_text(p->title_label, p->head && !p->head_titled ? "" : new_name);
 }
 
 void medialist_init(gui_config_t *cfg) {

@@ -106,6 +106,11 @@ static uint32_t since(uint32_t mark, uint32_t now) {
 // a brightness write that lands mid-reinit can be swallowed, leaving the screen
 // dark. A short settle makes the wake reliable.
 #define SCREEN_ON_SETTLE_US 60000 // 60ms
+// The R1's LG 35583 panel needs longer (see its S11jpeg_display_shell).
+#define SCREEN_ON_SETTLE_R1_US 100000
+// Then the wake level is written a second time, in case the ramp landed while
+// the driver was still re-initialising and was swallowed.
+#define BACKLIGHT_CONFIRM_US 20000
 
 // Bluetooth. A firmware whose /etc/init.d/S80_bt_init has not been replaced
 // still powers the chip up at every boot -- rfkill on, patchram, bluetoothd,
@@ -198,6 +203,22 @@ static void backlight_write(long value) {
 	if (g_cfg.brightness_path) {
 		write_long_to_file(g_cfg.brightness_path, value);
 	}
+}
+
+// Fully out, below the BRIGHTNESS_MIN clamp. Only for the moment before a
+// blank: the driver restores the last level it was given on unblank, and with
+// anything above zero there the panel is lit while it powers up and re-arms
+// scan-out, which shows as a flicker.
+static void backlight_dark(void) {
+	g_hw_brightness = BRIGHTNESS_MIN; // where the wake ramp starts from
+	if (g_cfg.brightness_path) {
+		write_long_to_file(g_cfg.brightness_path, 0);
+	}
+}
+
+static useconds_t screen_on_settle_us(void) {
+	const sysinfo_model_t *model = sysinfo_model();
+	return model && model->panel_height == 800 ? SCREEN_ON_SETTLE_R1_US : SCREEN_ON_SETTLE_US;
 }
 
 // Smoothly ramp the backlight from its current level to target, mirroring the
@@ -1537,6 +1558,7 @@ void power_screen_off(void) {
 	} else {
 		fade_to(BRIGHTNESS_MIN); // smooth dim down
 	}
+	backlight_dark();
 	screen_power(false);
 
 	// With the panel dark, draw what the next wake should open on straight
@@ -1670,7 +1692,7 @@ void power_screen_on(void) {
 	lv_refr_now(g_disp);
 
 	screen_power(true);			 // panel, backlight and touch controller back up
-	usleep(SCREEN_ON_SETTLE_US); // let the panel + backlight finish re-initializing
+	usleep(screen_on_settle_us()); // let the panel + backlight finish re-initializing
 	set_indevs_enabled(true);
 	indev_timers_set_paused(false);
 
@@ -1712,12 +1734,14 @@ void power_screen_on(void) {
 	lv_refr_now(g_disp);
 	display_wake_end(g_disp);
 
-	// The panel came back at its pre-blank (dim) level, and the backlight driver
-	// may not have restored the configured brightness on unblank. Forcing the
-	// tracked value to MIN and fading up guarantees every ramp step is written
-	// to sysfs after the unblank and settle, so the backlight reliably returns.
+	// The panel came back dark (backlight_dark), and the driver may not have
+	// restored anything on unblank. Ramping only now, after the repaint, keeps
+	// the panel's start-up out of sight, and every step is written to sysfs
+	// after the unblank and settle, so the backlight reliably returns.
 	g_hw_brightness = BRIGHTNESS_MIN;
 	fade_quickly(g_cfg.brightness);
+	usleep(BACKLIGHT_CONFIRM_US);
+	backlight_write(g_cfg.brightness);
 	lv_display_trigger_activity(g_disp);
 
 	led_set_standby(false);

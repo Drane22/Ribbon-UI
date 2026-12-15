@@ -1,3 +1,4 @@
+#include <math.h>
 #include "icons.h"
 #include "theme.h"
 
@@ -98,6 +99,29 @@ static lv_color_t contrast_ink_for(lv_color_t bg) {
 	return luma >= 155 ? lv_color_make(11, 14, 18) : lv_color_white();
 }
 
+// WCAG relative luminance, for the contrast of an accent against a light card.
+static float luminance(lv_color_t c) {
+	const uint8_t rgb[3] = {c.red, c.green, c.blue};
+	float lin[3];
+	for (int i = 0; i < 3; i++) {
+		float v = (float)rgb[i] / 255.0f;
+		lin[i] = v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+	}
+	return 0.2126f * lin[0] + 0.7152f * lin[1] + 0.0722f * lin[2];
+}
+
+// The presets are chosen for dark surfaces, and on Porcelain they are used as
+// text, check marks and slider fills too. Light takes the same hue, darkened
+// until it reads at 4.5:1 on a card.
+static lv_color_t accent_for_light(lv_color_t acc, lv_color_t surface) {
+	float card = luminance(surface) + 0.05f;
+	lv_color_t out = acc;
+	for (int i = 1; i <= 20 && card / (luminance(out) + 0.05f) < 4.5f; i++) {
+		out = mix_color(acc, lv_color_black(), (float)i * 0.05f);
+	}
+	return out;
+}
+
 static void set_palette_accent(int index) {
 	lv_color_t acc = ACCENT_COLORS[index];
 	lv_color_t pressed = (index == 0) ? lv_color_make(138, 174, 219) : mix_color(acc, lv_color_black(), 0.18f);
@@ -109,10 +133,13 @@ static void set_palette_accent(int index) {
 	palette_dark.highlight = hl;
 	palette_dark.accent_ink = ink;
 
-	palette_light.accent = acc;
-	palette_light.accent_pressed = pressed;
+	// Ice Blue is too pale to survive darkening as a blue, so it has a deep
+	// shade of its own.
+	lv_color_t deep = (index == 0) ? lv_color_make(38, 98, 160) : accent_for_light(acc, palette_light.surface);
+	palette_light.accent = deep;
+	palette_light.accent_pressed = mix_color(deep, lv_color_black(), 0.18f);
 	palette_light.highlight = hl;
-	palette_light.accent_ink = ink;
+	palette_light.accent_ink = contrast_ink_for(deep);
 }
 
 lv_color_t theme_accent_preset(int index) {
@@ -226,7 +253,9 @@ static void apply_palette(void) {
 
 	lv_style_set_image_recolor(&theme_style_icon, active->text_primary);
 
-	lv_style_set_bg_color(&theme_style_switch, active->surface_pressed);
+	// On a white card surface_pressed all but disappears as an "off" track.
+	lv_style_set_bg_color(&theme_style_switch,
+						  active->dark ? active->surface_pressed : lv_color_mix(active->text_secondary, active->surface, 100));
 	lv_style_set_bg_color(&theme_style_switch_checked, active->accent);
 
 	lv_style_set_bg_color(&theme_style_accent_bg, active->accent);
