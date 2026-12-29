@@ -254,7 +254,7 @@ static bool refresh_registered;
 // the accent changes at runtime (Appearance > Accent colour), so the fields
 // have to be reachable when it does -- LVGL repaints styles it owns, but this
 // caret is a set of local style properties on each field.
-#define KB_MAX_CARETS 12
+#define KB_MAX_CARETS 32
 static lv_obj_t *caret_fields[KB_MAX_CARETS];
 static int caret_field_count;
 
@@ -1947,6 +1947,8 @@ void keyboard_style_caret(lv_obj_t *field) {
 		// Styled again at every theme change: a parked caret stays parked.
 		lv_obj_set_style_anim_duration(field, animpark_is_parked(field) ? 0 : KB_CARET_BLINK_MS, parts[i]);
 	}
+	// LVGL's own grey for the hint all but vanishes on a white field.
+	lv_obj_set_style_text_color(field, theme()->text_secondary, LV_PART_TEXTAREA_PLACEHOLDER);
 	animpark_watch(field, caret_park, caret_unpark);
 }
 

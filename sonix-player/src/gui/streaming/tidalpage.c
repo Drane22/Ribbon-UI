@@ -860,7 +860,7 @@ static void fill_list(int from) {
 		}
 		case JOB_SEARCH_ARTISTS: {
 			const tidal_artist_t *a = &result_artists[i];
-			snprintf(detail, sizeof(detail), "%d album", a->album_count);
+			snprintf(detail, sizeof(detail), "%s: %d", tr("albums"), a->album_count);
 			make_row(a->name, a->album_count > 0 ? detail : "", a->image, false, i);
 			break;
 		}

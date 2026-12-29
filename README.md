@@ -14,6 +14,15 @@ Ribbon UI is a fork of [Sonix Player](https://github.com/Tartarus6/sonix-player)
 </tr>
 </table>
 
+## What's new in v1.4.8
+
+- **Power menu.** Hold the power button to choose Power off or Restart, with a new goodbye animation. Holding for five seconds still turns the player off.
+- **Damaged songs are skipped.** A broken or cut-off file on the card no longer stops the queue; the player says which one it skipped and goes on.
+- **Playlists from folders.** In the file manager, turn a folder into one playlist, or one playlist for each subfolder.
+- **Quicker themes.** Switch between dark and light from the control centre, or choose Auto to follow the time of day.
+- **Battery and sound.** The player wakes less often with the screen off, and the ReplayGain, fade and Bluetooth volume fixes make playback steadier.
+- **Over 30 screen fixes.** Clearer icons and hints in the light theme, long names that fit in every language, a favourites list that updates correctly, and 2048 games that resume.
+
 ## What's new in v1.4.7
 
 - **Edge-to-edge player card.** Swipe down to see the track's artwork fill the card behind a centred cover, title and artist. A white play button sits in the middle, with previous and next beside it, the shuffle and repeat button on the left and favourite on the right.

@@ -1143,6 +1143,9 @@ void timeset_init(gui_config_t *cfg) {
 	lv_obj_add_style(tz_value, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(tz_value, &font_ui_20, 0);
 	lv_label_set_text(tz_value, "");
+	lv_obj_set_flex_grow(tz_value, 1); // a long zone wraps beside the name
+	lv_obj_set_style_text_align(tz_value, LV_TEXT_ALIGN_RIGHT, 0);
+	lv_obj_set_style_pad_left(tz_value, 12, 0);
 
 	// Daylight saving, two pills below the zone.
 	//
@@ -1168,7 +1171,7 @@ void timeset_init(gui_config_t *cfg) {
 		lv_obj_t *pill = lv_btn_create(dst_card);
 		lv_obj_set_size(pill, LV_SIZE_CONTENT, 52);
 		lv_obj_set_flex_grow(pill, 1);
-		lv_obj_set_style_pad_hor(pill, 14, 0);
+		lv_obj_set_style_pad_hor(pill, 6, 0);
 		lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_shadow_width(pill, 0, 0);
 		lv_obj_set_style_border_width(pill, 0, 0);
@@ -1177,6 +1180,8 @@ void timeset_init(gui_config_t *cfg) {
 		lv_obj_t *label = lv_label_create(pill);
 		lv_label_set_text(label, tr(i == 0 ? "timeset_standard_time" : "timeset_daylight_saving"));
 		lv_obj_set_style_text_font(label, &font_ui_20, 0);
+		lv_obj_set_width(label, lv_pct(100));
+		lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
 		lv_obj_center(label);
 		dst_pills[i] = pill;
 	}

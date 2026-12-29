@@ -841,6 +841,7 @@ static void refresh_cover_placeholders(void) {
 		} else {
 			lv_obj_set_size(ph, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
 			lv_image_set_inner_align(ph, LV_IMAGE_ALIGN_CENTER);
+			lv_image_set_scale(ph, LV_SCALE_NONE); // COVER leaves the sleeve's behind
 			lv_obj_set_style_image_recolor(ph, pal_cur.text_secondary, 0);
 			lv_obj_set_style_image_recolor_opa(ph, LV_OPA_COVER, 0);
 		}
@@ -858,7 +859,7 @@ static void sync_header_title(void) {
 	} else if (audiobook_mode) {
 		tag = "audiobooks";
 	} else if (podcast_mode) {
-		tag = "podcast";
+		tag = "podcasts";
 	}
 	set_label_text_if_changed(header_title_label, tr(tag));
 }
@@ -5594,6 +5595,7 @@ void player_init(gui_config_t *cfg) {
 	lv_obj_set_flex_flow(fs_bottom_deck, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(fs_bottom_deck, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_row(fs_bottom_deck, 6, 0);
+	lv_obj_set_style_pad_top(fs_bottom_deck, 12, 0); // the slider's knob and touch area
 
 	fs_slider = lv_slider_create(fs_bottom_deck);
 	lv_obj_set_size(fs_slider, lv_pct(100), 4);

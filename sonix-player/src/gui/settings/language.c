@@ -122,6 +122,7 @@ static void pick_cb(lv_event_t *e) {
 	}
 	paint_checks();
 	refresh_titles();
+	settingsrow_refit_titles();
 }
 
 // A row that marks itself instead of leading somewhere. settingsrow_action

@@ -150,6 +150,8 @@ static lv_obj_t *pick_here_label;
 static char pick_path[PATH_MAX_LEN];
 
 static void rebuild(void);
+static void scroll_keep(void);
+static void scroll_restore(void);
 
 // ---------------------------------------------------------------------------
 // what a file is
@@ -1009,6 +1011,7 @@ static void row_clicked_cb(lv_event_t *e) {
 	if (!entries[index].dir) {
 		char file[PATH_MAX_LEN];
 		const char *ext = ext_of(entries[index].name);
+		scroll_keep();
 		if (ext_in(ext, EXT_TEXT) && child_path(entries[index].name, file, sizeof(file)) && !textview_open(file)) {
 			gui_notify_popup("files_text_unreadable");
 		} else if (ext_in(ext, EXT_IMAGE) && child_path(entries[index].name, file, sizeof(file))) {
@@ -1022,9 +1025,11 @@ static void row_clicked_cb(lv_event_t *e) {
 		gui_notify_popup("files_too_deep");
 		return;
 	}
+	scroll_keep();
 	snprintf(path, sizeof(path), "%s", next);
 	rebuild();
 	lv_obj_scroll_to_y(file_list, 0, LV_ANIM_OFF);
+	scroll_keep();
 }
 
 static void build_row(int index) {
@@ -1136,6 +1141,50 @@ static void title_refresh(void) {
 	lv_label_set_text(title_label, slash ? slash + 1 : path);
 }
 
+// Where each folder on the way down was left, so going back up finds it there.
+#define DEPTH_MAX 16
+static int32_t scroll_kept[DEPTH_MAX];
+
+static int path_depth(void) {
+	int depth = 0;
+	for (const char *p = path + strlen(root_path); *p; p++) {
+		depth += *p == '/' ? 1 : 0;
+	}
+	return depth < DEPTH_MAX ? depth : DEPTH_MAX - 1;
+}
+
+static void scroll_keep(void) { scroll_kept[path_depth()] = lv_obj_get_scroll_y(file_list); }
+
+static void scroll_restore(void) {
+	int32_t y = scroll_kept[path_depth()];
+	lv_obj_update_layout(file_list);
+	// The rows down to there, within reason: they are built a screen at a time.
+	for (int guard = 0; guard < 20 && entries_built < entry_count; guard++) {
+		if (lv_obj_get_scroll_y(file_list) + lv_obj_get_scroll_bottom(file_list) >= y) {
+			break;
+		}
+		rows_add(ROWS_MORE);
+		lv_obj_update_layout(file_list);
+	}
+	lv_obj_scroll_to_y(file_list, y, LV_ANIM_OFF);
+}
+
+// The glyphs carry the accent as it was when their rows were built.
+static void refresh_theme(void) {
+	for (uint32_t i = 0; i < lv_obj_get_child_count(file_list) && (int)i < entries_built; i++) {
+		lv_obj_t *glyph = lv_obj_get_child(lv_obj_get_child(file_list, (int32_t)i), 0);
+		if (glyph) {
+			lv_obj_set_style_image_recolor(glyph, entries[i].dir ? theme()->accent : theme()->text_secondary, 0);
+		}
+	}
+	for (uint32_t i = 0; i < lv_obj_get_child_count(pick_list); i++) {
+		lv_obj_t *glyph = lv_obj_get_child(lv_obj_get_child(pick_list, (int32_t)i), 0);
+		if (glyph) {
+			lv_obj_set_style_image_recolor(glyph, theme()->accent, 0);
+		}
+	}
+}
+
 static void rebuild(void) {
 	rebuilding = true;
 	lv_obj_clean(file_list);
@@ -1193,7 +1242,7 @@ static bool back_guard(void) {
 	}
 	*slash = '\0';
 	rebuild();
-	lv_obj_scroll_to_y(file_list, 0, LV_ANIM_OFF);
+	scroll_restore();
 	return true;
 }
 
@@ -1205,10 +1254,12 @@ static bool back_guard_peek(void) {
 static void loaded_cb(lv_event_t *e) {
 	(void)e;
 	rebuild();
+	scroll_restore();
 }
 
 void filespage_open(void) {
 	snprintf(path, sizeof(path), "%s", root_path);
+	scroll_kept[0] = 0;
 	switch_screen(filespage_screen);
 }
 
@@ -1321,6 +1372,8 @@ void filespage_init(gui_config_t *cfg) {
 	lv_label_set_text(pick_title, tr("file_explorer"));
 	lv_obj_add_style(pick_title, &theme_style_text, 0);
 	lv_obj_set_style_text_font(pick_title, &font_ui_24, 0);
+	lv_label_set_long_mode(pick_title, LV_LABEL_LONG_DOT);
+	lv_obj_set_size(pick_title, cfg->screen_width - 2 * cfg->padding - 2 * (56 + 14), lv_font_get_line_height(&font_ui_24));
 	lv_obj_align(pick_title, LV_ALIGN_TOP_LEFT, cfg->padding + 56 + 14, cfg->padding + cfg->top_bar_height + 10);
 
 	lv_obj_t *pick_cancel = lv_btn_create(pick_layer);
@@ -1342,14 +1395,14 @@ void filespage_init(gui_config_t *cfg) {
 	lv_obj_set_size(pick_here_btn, cfg->screen_width - 2 * cfg->padding, 64);
 	lv_obj_align(pick_here_btn, LV_ALIGN_BOTTOM_MID, 0, -cfg->padding);
 	lv_obj_set_style_radius(pick_here_btn, 14, 0);
-	lv_obj_set_style_bg_color(pick_here_btn, theme()->accent, 0);
+	lv_obj_add_style(pick_here_btn, &theme_style_accent_bg, 0);
 	lv_obj_set_style_border_width(pick_here_btn, 0, 0);
 	lv_obj_set_style_shadow_width(pick_here_btn, 0, 0);
 	lv_obj_add_event_cb(pick_here_btn, pick_here_cb, LV_EVENT_CLICKED, NULL);
 
 	pick_here_label = lv_label_create(pick_here_btn);
 	lv_label_set_text(pick_here_label, tr("files_move_here"));
-	lv_obj_set_style_text_color(pick_here_label, theme()->accent_ink, 0);
+	lv_obj_add_style(pick_here_label, &theme_style_accent_ink, 0);
 	lv_obj_set_style_text_font(pick_here_label, &font_ui_24, 0);
 	lv_obj_center(pick_here_label);
 
@@ -1366,6 +1419,7 @@ void filespage_init(gui_config_t *cfg) {
 	lv_obj_set_flex_flow(pick_list, LV_FLEX_FLOW_COLUMN);
 
 	lv_obj_add_event_cb(filespage_screen, loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+	theme_register_refresh(refresh_theme);
 	switcher_attach_back_gesture(file_list);
 	switcher_set_back_guard(filespage_screen, back_guard);
 	switcher_set_back_guard_peek(filespage_screen, back_guard_peek);

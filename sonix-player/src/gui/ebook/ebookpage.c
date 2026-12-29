@@ -229,12 +229,14 @@ static void build_tiles(void) {
 	cover_w = (width - (TILE_COLUMNS - 1) * TILE_GAP) / TILE_COLUMNS;
 	cover_h = cover_w * COVER_RATIO_NUM / COVER_RATIO_DEN;
 
+	int title_h = 2 * lv_font_get_line_height(&font_ui_18); // two lines, then dots
+
 	for (int i = 0; i < shelf_count; i++) {
 		shelf_entry_t *entry = &shelf[i];
 
 		lv_obj_t *tile = lv_obj_create(grid);
 		lv_obj_remove_style_all(tile);
-		lv_obj_set_size(tile, cover_w, cover_h + 46);
+		lv_obj_set_size(tile, cover_w, cover_h + 6 + title_h);
 		lv_obj_set_scrollable(tile, false);
 		lv_obj_set_clickable(tile, true);
 		// The press has to reach the page under the tile as well as the tile:
@@ -277,7 +279,7 @@ static void build_tiles(void) {
 
 		entry->label = lv_label_create(tile);
 		lv_label_set_long_mode(entry->label, LV_LABEL_LONG_DOT);
-		lv_obj_set_width(entry->label, cover_w);
+		lv_obj_set_size(entry->label, cover_w, title_h);
 		lv_label_set_text(entry->label, entry->name);
 		lv_obj_add_style(entry->label, &theme_style_text, 0);
 		lv_obj_set_style_text_font(entry->label, &font_ui_18, 0);

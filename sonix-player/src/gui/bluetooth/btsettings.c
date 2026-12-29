@@ -381,6 +381,10 @@ static void paired_row_long_pressed_cb(lv_event_t *e) {
 	if (!mac || !mac[0]) {
 		return;
 	}
+	lv_indev_t *indev = lv_indev_active();
+	if (indev) {
+		lv_indev_wait_release(indev); // letting go is not a tap that connects
+	}
 	remember_mac(mac);
 	show_device_menu(row, lv_obj_get_user_data(row) != NULL);
 }

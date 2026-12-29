@@ -2542,6 +2542,11 @@ static void sort_icon_paint(panel_t *p) {
 	}
 }
 
+// Favourites reversed: the most recently starred track on top. The database
+// returns the list in its own order, oldest first; the button flips it, and
+// while on it carries the accent colour, because it is a state, not an action.
+static bool fav_reversed;
+
 // The strip's own tint is a hand-set colour, so it needs telling when the
 // palette moves; the letters and the card behind the big letter follow their
 // shared styles on their own.
@@ -2555,6 +2560,14 @@ static void index_theme_refresh(void) {
 			lv_obj_set_style_bg_color(panels[i]->index_hint, theme()->accent, 0);
 		}
 		reorder_icon_paint(panels[i]);
+		if (panels[i]->album_btn) {
+			lv_obj_set_style_image_recolor(lv_obj_get_child(panels[i]->album_btn, 0),
+										   panels[i] == &panel_artist_albums ? theme()->accent : theme()->text_primary, 0);
+		}
+		if (panels[i]->reverse_btn) {
+			lv_obj_set_style_image_recolor(lv_obj_get_child(panels[i]->reverse_btn, 0),
+										   fav_reversed ? theme()->accent : theme()->text_primary, 0);
+		}
 	}
 }
 
@@ -3133,11 +3146,6 @@ static void sort_clicked_cb(lv_event_t *e) {
 	popover_show(lv_event_get_current_target(e), items, n);
 }
 
-// Favourites reversed: the most recently starred track on top. The database
-// returns the list in its own order, oldest first; the button flips it, and
-// while on it carries the accent colour, because it is a state, not an action.
-static bool fav_reversed;
-
 static void reverse_clicked_cb(lv_event_t *e) {
 	panel_t *p = lv_event_get_user_data(e);
 	if (!p) {
@@ -3536,6 +3544,9 @@ static void menu_drop_row_if_listed(void) {
 		if (row_path_copy(menu_panel, menu_index, path, sizeof(path)) && strcmp(path, menu_path) == 0) {
 			model_remove(menu_panel, menu_index);
 		}
+	}
+	if (menu_panel) {
+		window_update(menu_panel); // the rows still show the list as it was
 	}
 	menu_panel = NULL;
 	menu_index = -1;
@@ -5255,12 +5266,12 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 	bool desc = (sortable && sort_desc) || (kind == LIBRARY_LIST_FAVOURITES && fav_reversed);
 
 	// Most played starts out empty for a reason of its own: nothing has been
-	// listened to long enough yet, not a library still to scan. Its note is
+	// listened to long enough yet, not a library still to scan. The note is
 	// wrapped inside the page, since a translation can run wider than the
-	// screen; the usual one keeps the width of its own lines.
+	// screen.
 	bool most_played = kind == LIBRARY_LIST_MOST_PLAYED;
 	lv_label_set_text(p->empty, tr(most_played ? "medialist_most_played_empty" : "library_empty_note"));
-	lv_obj_set_width(p->empty, most_played ? lv_pct(90) : LV_SIZE_CONTENT);
+	lv_obj_set_width(p->empty, lv_pct(90));
 
 	p->from_paths = false;
 	p->list_order = order;
@@ -5383,7 +5394,7 @@ void medialist_open_paths(const char *title, const char *const *paths, const cha
 
 	lv_obj_set_height(p->body, body_height(p));
 	lv_label_set_text(p->empty, tr("library_empty_note"));
-	lv_obj_set_width(p->empty, LV_SIZE_CONTENT);
+	lv_obj_set_width(p->empty, lv_pct(90));
 	if (p->count == 0) {
 		lv_obj_set_hidden(p->empty, false);
 	} else {

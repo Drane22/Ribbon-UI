@@ -247,6 +247,7 @@ static void refresh_brightness_slider(void) {
 static void build_screen_page(gui_config_t *cfg) {
 	screensettings_screen = lv_obj_create(NULL);
 	lv_obj_t *container = settingsrow_page(screensettings_screen, cfg, "settings_display_lockscreen");
+	settingsrow_title_corner_slots(settingsrow_page_title(screensettings_screen), cfg, 0);
 
 	// The brightness card: name up top, the current percent on the right, a
 	// full-width slider underneath.

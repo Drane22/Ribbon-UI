@@ -143,8 +143,16 @@ static lv_style_t tint_icon_style;
 // picture, whatever the theme or the page underneath says.
 static bool over_art;
 
+// Not while a panel is drawn over the page (topbar_tint_hold): the bar is on
+// the panel then, in the theme's own colours.
+static bool art_ink(void) { return over_art && !tint_held; }
+
+// Whether what is behind the bar is dark, for the glyphs with a colour of
+// their own.
+static bool bar_on_dark(void) { return art_ink() || theme_is_dark(); }
+
 static lv_color_t shell_color(bool known) {
-	if (over_art) {
+	if (art_ink()) {
 		return known ? lv_color_white() : lv_color_make(200, 200, 200);
 	}
 	if (tint_active) {
@@ -304,9 +312,13 @@ static void refresh_headphone_icon(void) {
 	usbaudio_poll();
 
 	int usb = usbaudio_active() ? 1 : 0;
-	if (state == last_state && usb == last_usb) {
+	// What is behind the bar, too: the balanced jack's gold is one of two.
+	static int last_dark = -1;
+	int dark = bar_on_dark() ? 1 : 0;
+	if (state == last_state && usb == last_usb && dark == last_dark) {
 		return;
 	}
+	last_dark = dark;
 
 	// Something left one of the sockets. Pausing belongs here and not further
 	// down because the icon work below returns early in several places, and
@@ -353,7 +365,7 @@ static void refresh_headphone_icon(void) {
 	lv_obj_set_hidden(hp_icon, false);
 	if (state == JACK_BALANCED) {
 		// Gold marks the balanced output.
-		lv_obj_set_style_image_recolor(hp_icon, theme_is_dark() ? lv_color_make(212, 175, 55) : lv_color_make(140, 105, 0), 0);
+		lv_obj_set_style_image_recolor(hp_icon, bar_on_dark() ? lv_color_make(212, 175, 55) : lv_color_make(140, 105, 0), 0);
 		lv_obj_set_style_image_recolor_opa(hp_icon, LV_OPA_COVER, 0);
 	} else {
 		// The single-ended jack keeps the theme's icon colour.
@@ -402,7 +414,7 @@ static bool bt_codec_color(const char *codec, lv_color_t *out) {
 	}
 	key[used] = '\0';
 
-	bool dark = theme_is_dark();
+	bool dark = bar_on_dark();
 	if (strncmp(key, "ldac", 4) == 0) {
 		*out = dark ? lv_color_make(0x62, 0xA0, 0xEA) : lv_color_make(0x1A, 0x5F, 0xB4);
 	} else if (strncmp(key, "aptx", 4) == 0) {
@@ -1154,6 +1166,33 @@ static void over_art_backdrop(bool blur) {
 	}
 }
 
+// White for the artwork, or nothing of its own while a panel covers it.
+static void over_art_ink(void) {
+	if (art_ink()) {
+		lv_style_set_text_color(&tint_text_style, lv_color_white());
+		lv_style_set_image_recolor(&tint_icon_style, lv_color_white());
+		lv_style_set_image_recolor_opa(&tint_icon_style, LV_OPA_COVER);
+	} else {
+		lv_style_remove_prop(&tint_text_style, LV_STYLE_TEXT_COLOR);
+		lv_style_remove_prop(&tint_icon_style, LV_STYLE_IMAGE_RECOLOR);
+		lv_style_remove_prop(&tint_icon_style, LV_STYLE_IMAGE_RECOLOR_OPA);
+	}
+	lv_obj_report_style_change(&tint_text_style);
+	lv_obj_report_style_change(&tint_icon_style);
+}
+
+// The battery, the jack and the radios again, on whatever is behind them now.
+static void repaint_glyphs(void) {
+	lv_obj_set_style_image_recolor(bat_shell, shell_color(last_battery_percent >= 0), 0);
+	last_battery_percent = -2;
+	if (jack_timer) {
+		lv_timer_ready(jack_timer);
+	}
+	if (radio_timer) {
+		lv_timer_ready(radio_timer);
+	}
+}
+
 void topbar_set_over_artwork(bool on, bool blur) {
 	if (!top_bar) {
 		return;
@@ -1161,11 +1200,7 @@ void topbar_set_over_artwork(bool on, bool blur) {
 	if (on) {
 		over_art = true;
 		over_art_backdrop(blur);
-		lv_style_set_text_color(&tint_text_style, lv_color_white());
-		lv_style_set_image_recolor(&tint_icon_style, lv_color_white());
-		lv_style_set_image_recolor_opa(&tint_icon_style, LV_OPA_COVER);
-		lv_obj_report_style_change(&tint_text_style);
-		lv_obj_report_style_change(&tint_icon_style);
+		over_art_ink();
 	} else if (over_art) {
 		over_art = false;
 		over_art_backdrop(false);
@@ -1177,8 +1212,7 @@ void topbar_set_over_artwork(bool on, bool blur) {
 	} else {
 		return;
 	}
-	lv_obj_set_style_image_recolor(bat_shell, shell_color(last_battery_percent >= 0), 0);
-	last_battery_percent = -2;
+	repaint_glyphs();
 }
 
 void topbar_tint_on_screen(lv_obj_t *screen, bool on, lv_color_t bg, lv_color_t ink) {
@@ -1206,6 +1240,11 @@ void topbar_tint_hold(bool held) {
 		return;
 	}
 	tint_held = held;
+	if (top_bar && over_art) {
+		over_art_ink();
+		repaint_glyphs();
+		return;
+	}
 	tint_apply();
 }
 

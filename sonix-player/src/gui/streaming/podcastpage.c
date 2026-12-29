@@ -977,7 +977,7 @@ static void build_rows(int width) {
 		lv_obj_set_style_radius(row->badge, LV_RADIUS_CIRCLE, 0);
 		lv_obj_set_style_bg_opa(row->badge, LV_OPA_COVER, 0);
 		lv_obj_set_style_bg_color(row->badge, theme()->screen_bg, 0);
-		lv_obj_set_pos(row->badge, ROW_THUMB - 10, (ROW_HEIGHT + ROW_THUMB) / 2 - 18);
+		lv_obj_set_pos(row->badge, ROW_THUMB - 18, (ROW_HEIGHT + ROW_THUMB) / 2 - 18);
 		lv_obj_set_event_bubble(row->badge, true);
 		lv_obj_set_hidden(row->badge, true);
 		row->badge_icon = lv_image_create(row->badge);

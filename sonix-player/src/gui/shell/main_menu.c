@@ -441,7 +441,7 @@ void main_menu_init(gui_config_t *cfg) {
 	lv_obj_set_scrollable(main_menu_screen, false);
 
 	wallpaper = lv_image_create(main_menu_screen);
-	lv_obj_set_size(wallpaper, cfg->screen_width, cfg->screen_height);
+	lv_obj_set_size(wallpaper, cfg->screen_width, theme_wallpaper_height(cfg->screen_height));
 	lv_image_set_inner_align(wallpaper, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_clickable(wallpaper, false);
 

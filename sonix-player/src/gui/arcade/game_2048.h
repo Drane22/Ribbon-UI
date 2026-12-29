@@ -14,6 +14,7 @@ typedef enum {
 
 void game_2048_open(gui_config_t *cfg);
 int game_2048_best(void);
+bool game_2048_has_saved(void);
 
 // Pure 2048 board mechanics (exposed for unit tests).
 int g2048_slide_board(int board[4][4], g2048_dir_t dir, bool *moved_out, bool *reached_2048_out);

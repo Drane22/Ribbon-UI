@@ -1395,6 +1395,7 @@ void playlistpage_open(void) {
 	pending_qobuz_id = 0;
 	pending_tidal_id = 0;
 	lv_label_set_text(title_label, tr("playlists"));
+	settingsrow_title_corner_slots(title_label, config, 1);
 	name_layer_hide();
 	import_layer_hide();
 	lv_obj_set_hidden(import_btn, false);
@@ -1417,6 +1418,7 @@ void playlistpage_add_track(const char *track_path) {
 	lv_label_set_text(title_label, pending_qobuz_id > 0   ? tr("playlist_qobuz_playlist")
 						   : pending_tidal_id > 0 ? tr("playlist_tidal_playlist")
 												  : tr("playlist_add_to_playlist_2"));
+	settingsrow_title_corner_slots(title_label, config, 0);
 	name_layer_hide();
 	import_layer_hide();
 	// While the page is choosing where a track goes it is not somewhere to
@@ -1450,6 +1452,7 @@ void playlistpage_add_tracks(const char *const *paths, int count) {
 	pending_qobuz_id = 0;
 	pending_tidal_id = 0;
 	lv_label_set_text(title_label, tr("playlist_add_to_playlist_2"));
+	settingsrow_title_corner_slots(title_label, config, 0);
 	name_layer_hide();
 	import_layer_hide();
 	lv_obj_set_hidden(import_btn, true);
@@ -1501,6 +1504,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	empty_label = lv_label_create(playlistpage_screen);
 	lv_label_set_text(empty_label, tr("playlist_empty_note"));
 	lv_obj_set_style_text_align(empty_label, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_width(empty_label, lv_pct(90));
 	lv_obj_add_style(empty_label, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(empty_label, &font_ui_24, 0);
 	lv_obj_align(empty_label, LV_ALIGN_TOP_MID, 0, content_top + 140);

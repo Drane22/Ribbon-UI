@@ -161,6 +161,22 @@ void confirm_init(gui_config_t *cfg) {
 	theme_register_refresh(refresh_theme);
 }
 
+// The button is half the card whatever the language calls the action, so a
+// long name steps down in size until it fits.
+static void fit_ok_label(void) {
+	static const lv_font_t *const steps[] = {&font_ui_24, &font_ui_22, &font_ui_20, &font_ui_18};
+	lv_obj_update_layout(ok_btn);
+	int32_t room = lv_obj_get_content_width(ok_btn);
+	for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+		lv_point_t size;
+		lv_text_get_size(&size, lv_label_get_text(ok_label), steps[i], 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+		lv_obj_set_style_text_font(ok_label, steps[i], 0);
+		if (size.x <= room) {
+			break;
+		}
+	}
+}
+
 // The card is built once, under whichever theme was active at startup, and the
 // accent fill and the cancel label carry local colours. A local style wins over
 // the shared one, so they have to be repainted by hand on every theme change.
@@ -200,6 +216,7 @@ void confirm_show(const char *title, const char *message, const char *ok_text, v
 
 	lv_obj_set_hidden(veil, false);
 	lv_obj_move_foreground(veil);
+	fit_ok_label();
 }
 
 void confirm_notice(const char *title, const char *message) {

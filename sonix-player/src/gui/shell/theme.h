@@ -53,6 +53,10 @@ extern lv_style_t theme_style_switch_checked; // image_recolor for monochrome ic
 // snapshot -- it keeps whichever accent was live when the page was built, and
 // does not follow a later change.
 extern lv_style_t theme_style_accent_bg;
+// The height to stretch a 400-row wallpaper over a panel `h` tall. The scale is
+// whole 1/256ths rounded down, which on 720 rows stops three short of the edge.
+static inline int32_t theme_wallpaper_height(int32_t h) { return h % 400 ? h + 2 : h; }
+
 extern lv_style_t theme_style_accent_ink;
 
 // The unfilled part of a slider's track: the secondary text colour at low

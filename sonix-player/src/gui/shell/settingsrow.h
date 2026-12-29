@@ -32,6 +32,9 @@ void settingsrow_title_corner_slots(lv_obj_t *title, gui_config_t *cfg, int butt
 // it is built (Language names itself in two languages and one of them moves).
 lv_obj_t *settingsrow_page_title(lv_obj_t *screen);
 
+// Fits every heading to its width again: the words changed with the language.
+void settingsrow_refit_titles(void);
+
 // Adds a row: name on the left, current value on the right. `value_out` may be
 // NULL for a row that just opens something.
 lv_obj_t *settingsrow_add(lv_obj_t *parent, const char *name, lv_obj_t **value_out, lv_event_cb_t cb,

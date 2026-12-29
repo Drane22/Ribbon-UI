@@ -219,21 +219,32 @@ bool g2048_can_move(const int board[4][4]) {
 	return false;
 }
 
+static char tile_code(int value) {
+	int power = 0;
+	while (value > 1) {
+		value >>= 1;
+		power++;
+	}
+	return (char)('a' + power); // 'a' is an empty cell
+}
+
 static void save_2048_state(g2048_ctx_t *ctx) {
 	if (ctx->challenge) return;
-	char buf[384];
-	int pos = 0;
+	// One character a tile, its power of two: in decimal two late boards are
+	// longer than a config value may be, and a cut one cannot be read back.
+	char buf[128];
+	int pos = snprintf(buf, sizeof(buf), "v1:");
 	for (int r = 0; r < BOARD_SIZE; r++) {
 		for (int c = 0; c < BOARD_SIZE; c++) {
-			pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "%d,", ctx->board[r][c]);
+			buf[pos++] = tile_code(ctx->board[r][c]);
 		}
 	}
 	for (int r = 0; r < BOARD_SIZE; r++) {
 		for (int c = 0; c < BOARD_SIZE; c++) {
-			pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, "%d,", ctx->prev_board[r][c]);
+			buf[pos++] = tile_code(ctx->prev_board[r][c]);
 		}
 	}
-	snprintf(buf + pos, sizeof(buf) - (size_t)pos, "%d,%d,%d,%d,%u,%d", ctx->has_prev ? 1 : 0,
+	snprintf(buf + pos, sizeof(buf) - (size_t)pos, ",%d,%d,%d,%d,%u,%d", ctx->has_prev ? 1 : 0,
 			 arcade_shell_score(ctx->shell), ctx->prev_score, ctx->undos, ctx->earned_mask, ctx->won_2048 ? 1 : 0);
 	config_set("arcade", "2048_state", buf);
 	config_set_int("arcade", "2048_saved", 1);
@@ -254,7 +265,17 @@ static bool load_2048_state(g2048_ctx_t *ctx, int *score_out) {
 	if (!p || !p[0]) return false;
 
 	int vals[38];
-	for (int i = 0; i < 38; i++) {
+	int first = 0;
+	if (strncmp(p, "v1:", 3) == 0) {
+		p += 3;
+		for (; first < 32; first++, p++) {
+			if (*p < 'a' || *p > 'r') return false; // 2^17 is the most a board can hold
+			vals[first] = *p == 'a' ? 0 : 1 << (*p - 'a');
+		}
+		if (*p++ != ',') return false;
+	}
+	// Before v1 the two boards were decimal numbers like the rest.
+	for (int i = first; i < 38; i++) {
 		char *end = NULL;
 		long v = strtol(p, &end, 10);
 		if (end == p) return false;
@@ -765,8 +786,11 @@ static void g2048_on_start(arcade_shell_t *shell, void *arg) {
 
 static bool g2048_has_saved(const void *arg) {
 	(void)arg;
-	return config_get_int("arcade", "2048_saved", 0) != 0;
+	static g2048_ctx_t probe; // a save that cannot be read is not one to offer
+	return load_2048_state(&probe, NULL);
 }
+
+bool game_2048_has_saved(void) { return g2048_has_saved(NULL); }
 
 static void g2048_resume_saved(arcade_shell_t *shell, void *arg) {
 	g2048_ctx_t *ctx = (g2048_ctx_t *)arg;
@@ -858,7 +882,7 @@ static void build_board_widgets(g2048_ctx_t *ctx) {
 
 	lv_obj_t *root = arcade_shell_content(ctx->shell);
 	lv_obj_t *backdrop = ctx->wallpaper = lv_image_create(root);
-	lv_obj_set_size(backdrop, lv_pct(100), lv_pct(100));
+	lv_obj_set_size(backdrop, lv_pct(100), theme_wallpaper_height(h));
 	lv_image_set_inner_align(backdrop, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_clickable(backdrop, false);
 	ctx->board_box = lv_obj_create(root);

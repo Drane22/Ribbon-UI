@@ -420,6 +420,10 @@ static void row_long_pressed_cb(lv_event_t *e) {
 	if (!(flags & (ROW_CURRENT | ROW_SAVED))) {
 		return; // nothing to say about a network never joined
 	}
+	lv_indev_t *indev = lv_indev_active();
+	if (indev) {
+		lv_indev_wait_release(indev); // letting go is not a tap that connects
+	}
 	remember_ssid(ssid);
 	show_row_menu(row, (flags & ROW_CURRENT) != 0);
 }

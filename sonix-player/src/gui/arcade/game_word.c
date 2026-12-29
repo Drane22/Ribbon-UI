@@ -229,11 +229,11 @@ static void refresh_mode_pills(void) {
 		style_pill_toggle(title_mode_btn, title_mode_lbl, !use_practice || series, false);
 	}
 	if (title_hard_btn && title_hard_lbl) {
-		lv_label_set_text(title_hard_lbl, hard_mode ? "HARD *" : "HARD");
+		lv_label_set_text_fmt(title_hard_lbl, hard_mode ? "%s *" : "%s", tr("word_hard"));
 		style_pill_toggle(title_hard_btn, title_hard_lbl, hard_mode, false);
 	}
 	if (hud_hard_btn && hud_hard_lbl) {
-		lv_label_set_text(hud_hard_lbl, hard_mode ? "HARD *" : "HARD");
+		lv_label_set_text_fmt(hud_hard_lbl, hard_mode ? "%s *" : "%s", tr("word_hard"));
 		style_pill_toggle(hud_hard_btn, hud_hard_lbl, hard_mode, row > 0);
 	}
 }
@@ -637,19 +637,19 @@ static void build_board(void) {
 	int w = arcade_shell_width(shell), h = arcade_shell_height(shell);
 	wallpaper = lv_image_create(root);
 	lv_image_set_src(wallpaper, theme_is_dark() ? &ribbon_midnight : &ribbon_porcelain);
-	lv_obj_set_size(wallpaper, w, h);
+	lv_obj_set_size(wallpaper, w, theme_wallpaper_height(h));
 	lv_image_set_inner_align(wallpaper, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_clickable(wallpaper, false);
 	int key_h = LV_CLAMP(43, h / 15, 55);
 	int pitch = (w - 12) / 10;
 	int keyboard_y = h - 3 * (key_h + 6) - 12;
-	int size = LV_MIN(60, (keyboard_y - 175) / ROWS - 6);
+	int size = LV_MIN(60, (keyboard_y - 187) / ROWS - 6);
 	board = lv_obj_create(root);
 	lv_obj_remove_style_all(board);
 	lv_obj_set_clickable(board, false);
 	lv_obj_set_scrollable(board, false);
 	lv_obj_set_size(board, COLS * (size + 6) + 10, ROWS * (size + 6));
-	lv_obj_align(board, LV_ALIGN_TOP_MID, 0, (keyboard_y - ROWS * (size + 6) + 156) / 2);
+	lv_obj_align(board, LV_ALIGN_TOP_MID, 0, LV_MAX(182, (keyboard_y - ROWS * (size + 6) + 156) / 2)); // under the message
 	for (int r = 0; r < ROWS; r++) {
 		lv_obj_t *line = board_rows[r] = lv_obj_create(board);
 		lv_obj_remove_style_all(line);

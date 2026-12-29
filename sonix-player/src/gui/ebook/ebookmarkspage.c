@@ -131,6 +131,16 @@ static void build_marks(void) {
 	}
 
 	int count = bookmark_count(open_book_path);
+	if (count == 0) {
+		lv_obj_t *note = lv_label_create(marks_list);
+		lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+		lv_obj_set_width(note, lv_pct(100));
+		lv_obj_add_style(note, &theme_style_text_dim, 0);
+		lv_obj_set_style_text_font(note, &font_ui_20, 0);
+		lv_obj_set_style_text_align(note, LV_TEXT_ALIGN_CENTER, 0);
+		lv_label_set_text(note, tr("ebookmarks_empty_note"));
+		return;
+	}
 	for (int i = 0; i < count; i++) {
 		bookmark_t bm;
 		if (!bookmark_get(open_book_path, i, &bm)) {

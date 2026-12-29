@@ -1,7 +1,7 @@
 {
     "device-name": "HiBy R3 Pro II",
     "dac-info": "Dual Cirrus Logic CS43198",
-    "OS_version": "1.4.7",
-    "build_version": "151220261800",
+    "OS_version": "1.4.8",
+    "build_version": "291220261418",
     "ota-repo": "Drane22/Ribbon-UI"
 }

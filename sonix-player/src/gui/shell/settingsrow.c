@@ -71,6 +71,8 @@ static void refit_titles(void) {
 	}
 }
 
+void settingsrow_refit_titles(void) { refit_titles(); }
+
 lv_obj_t *settingsrow_title(lv_obj_t *screen, gui_config_t *cfg, const char *text) {
 	lv_obj_t *label = lv_label_create(screen);
 	lv_label_set_text(label, tr(text));
@@ -157,10 +159,10 @@ lv_obj_t *settingsrow_page(lv_obj_t *screen, gui_config_t *cfg, const char *titl
 // words fit; only a name too long even at the smallest step (an album title out
 // of a tag, say) still gets the ellipsis.
 static void fit_title(lv_obj_t *label, int width) {
-	// Down to 24, because headings such as "Opzioni di visualizzazione" do not
+	// Down to 20, because headings such as "Opzioni di visualizzazione" do not
 	// fit at 26 either, and an ellipsis in a page title tells the reader
 	// nothing.
-	static lv_font_t *const STEPS[] = {&font_ui_32, &font_ui_28, &font_ui_26, &font_ui_24};
+	static lv_font_t *const STEPS[] = {&font_ui_32, &font_ui_28, &font_ui_26, &font_ui_24, &font_ui_22, &font_ui_20};
 
 	// The text must be sized with the ellipsis out of the way: a
 	// LV_LABEL_LONG_DOT label does not keep the original string, so once LVGL
@@ -213,6 +215,11 @@ static void fit_row_label(lv_obj_t *label, int32_t width) {
 			if (lv_obj_get_style_text_font(label, LV_PART_MAIN) != STEPS[i]) {
 				lv_obj_set_style_text_font(label, STEPS[i], 0);
 			}
+			// Too long even so: a second line, not over what is beside it.
+			int32_t want = size.x <= width ? LV_SIZE_CONTENT : width;
+			if (lv_obj_get_style_width(label, LV_PART_MAIN) != want) {
+				lv_obj_set_width(label, want);
+			}
 			return;
 		}
 	}
@@ -246,6 +253,9 @@ static void fit_row(lv_obj_t *row) {
 
 	fit_row_label(label, avail);
 }
+
+// Another language gives the name another width and leaves the row's alone.
+static void row_name_resized_cb(lv_event_t *e) { fit_row(lv_obj_get_parent(lv_event_get_target(e))); }
 
 static void row_resized_cb(lv_event_t *e) { fit_row(lv_event_get_target(e)); }
 
@@ -324,7 +334,7 @@ static lv_obj_t *make_card(lv_obj_t *parent, const char *name, lv_obj_t **value_
 // Every stepped slider this file has built, so a theme change can repaint
 // their knob rings: the ring colour depends on the theme, and these pages are
 // built once at startup.
-#define SETTINGSROW_MAX_SLIDERS 16
+#define SETTINGSROW_MAX_SLIDERS 32
 static lv_obj_t *built_sliders[SETTINGSROW_MAX_SLIDERS];
 static int built_slider_count;
 
@@ -726,6 +736,7 @@ lv_obj_t *settingsrow_add(lv_obj_t *parent, const char *name, lv_obj_t **value_o
 	// text size reaches a row whose size stays the same.
 	lv_obj_add_event_cb(row, row_resized_cb, LV_EVENT_SIZE_CHANGED, NULL);
 	lv_obj_add_event_cb(row, row_resized_cb, LV_EVENT_STYLE_CHANGED, NULL);
+	lv_obj_add_event_cb(label, row_name_resized_cb, LV_EVENT_SIZE_CHANGED, NULL);
 
 	if (value_out) {
 		*value_out = lv_label_create(row);
@@ -775,6 +786,7 @@ void settingsrow_name_lines(lv_obj_t *row, int lines) {
 	}
 	// The name keeps its size and wraps instead of stepping down.
 	lv_obj_remove_event_cb(row, row_resized_cb);
+	lv_obj_remove_event_cb(label, row_name_resized_cb);
 	lv_obj_set_style_text_font(label, &font_ui_24, 0);
 	lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
 	lv_obj_set_height(label, LV_SIZE_CONTENT);

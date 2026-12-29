@@ -249,7 +249,7 @@ static void sync_sub_hud(arcade_shell_t *shell, const prism_ctx_t *ctx) {
 	if (!shell || arcade_shell_state(shell) != ARCADE_ST_PLAYING) return;
 	char buf[64];
 	if (ctx->fever_t > 0.0f) {
-		arcade_shell_set_sub_hud(shell, "FEVER!");
+		arcade_shell_set_sub_hud(shell, tr("prism_fever"));
 	} else if (ctx->fast_combo >= 2) {
 		char cbuf[36];
 		snprintf(cbuf, sizeof(cbuf), tr("arcade_combo"), ctx->fast_combo);

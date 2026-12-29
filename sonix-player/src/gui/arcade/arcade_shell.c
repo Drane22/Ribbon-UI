@@ -12,6 +12,7 @@
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
+#include "src/gui/arcade/game_2048.h"
 #include "src/gui/shell/topbar.h"
 #include "src/gui/shell/volume_overlay.h"
 #include "src/system/audio/audio.h"
@@ -227,6 +228,9 @@ bool arcade_game_has_saved_run(const char *game_id) {
 	}
 	if (strcmp(game_id, "word") == 0) {
 		return game_word_has_saved();
+	}
+	if (strcmp(game_id, "2048") == 0) {
+		return game_2048_has_saved();
 	}
 	if (strcmp(game_id, "blockmosaic") == 0) {
 		return game_blockmosaic_has_saved();
@@ -1036,7 +1040,7 @@ arcade_shell_t *arcade_shell_create(gui_config_t *cfg, const arcade_game_ops_t *
 		arcade_fb_init(&s->fb, s->screen, ops->compact_scene ? 240 : s->width,
 					   ops->compact_scene ? 400 : s->height);
 		if (ops->compact_scene) {
-			lv_obj_set_size(s->fb.img, s->width, s->height);
+			lv_obj_set_size(s->fb.img, s->width, theme_wallpaper_height(s->height));
 			lv_image_set_antialias(s->fb.img, false);
 			lv_image_set_inner_align(s->fb.img, LV_IMAGE_ALIGN_STRETCH);
 		}

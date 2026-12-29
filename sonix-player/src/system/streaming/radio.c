@@ -570,8 +570,10 @@ static void run_terms_job(radio_browse_t kind) {
 	char *body = api_get(path);
 	if (!body) {
 		pthread_mutex_lock(&job_lock);
-		job_state = RADIO_JOB_FAILED;
-		job_serial++;
+		if (pending_kind == JOB_NONE) {
+			job_state = RADIO_JOB_FAILED;
+			job_serial++;
+		}
 		pthread_mutex_unlock(&job_lock);
 		return;
 	}
@@ -584,6 +586,12 @@ static void run_terms_job(radio_browse_t kind) {
 	}
 
 	pthread_mutex_lock(&job_lock);
+	// Another list was asked for meanwhile: the page would take this for it.
+	if (pending_kind != JOB_NONE) {
+		pthread_mutex_unlock(&job_lock);
+		free(terms);
+		return;
+	}
 	result_term_count = count;
 	result_station_count = 0;
 	if (terms) {
@@ -605,6 +613,11 @@ static void publish_stations(char *body) {
 	free(body);
 
 	pthread_mutex_lock(&job_lock);
+	if (pending_kind != JOB_NONE) { // as for the terms above
+		pthread_mutex_unlock(&job_lock);
+		free(parsed);
+		return;
+	}
 	result_raw_count = raw;
 	result_station_count = count;
 	result_term_count = 0;

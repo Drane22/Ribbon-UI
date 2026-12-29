@@ -68,7 +68,8 @@ static void open_rom_cb(lv_event_t *e) {
 // The name is not a UI label, it comes from the cartridge database. tr() passes
 // it through unchanged, since a missing key returns the string it was given.
 static void add_row(int index) {
-	settingsrow_action(list_box, roms[index].name, open_rom_cb, (void *)(intptr_t)index);
+	lv_obj_t *row = settingsrow_action(list_box, roms[index].name, open_rom_cb, (void *)(intptr_t)index);
+	settingsrow_name_lines(row, 2);
 }
 
 static void refresh_view_buttons(void) {

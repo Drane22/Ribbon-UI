@@ -556,7 +556,8 @@ static void build_board(lv_obj_t *container) {
 		char text[8];
 		snprintf(text, sizeof(text), db > 0 ? "+%d" : "%d", db);
 		lv_label_set_text(l, text);
-		lv_obj_set_width(l, AXIS_WIDTH - 8);
+		lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+		lv_obj_set_width(l, AXIS_WIDTH - 2);
 		lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
 		lv_obj_set_pos(l, 0, value_y(db * 10) - lv_font_get_line_height(&font_ui_16) / 2);
 	}

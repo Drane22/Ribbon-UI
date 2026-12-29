@@ -408,6 +408,15 @@ static void on_player_state_changed(void) {
 static void clock_timer_cb(lv_timer_t *timer) {
 	(void)timer;
 	collect_next();
+	// The cable was pulled with the desk clock up.
+	if (desk_mode && !want_desk()) {
+		if (!enabled) {
+			screensaver_hide();
+			return;
+		}
+		desk_mode = false;
+		refresh_content();
+	}
 	sync_if_changed(true);
 }
 
@@ -763,6 +772,10 @@ static void drag_cb(lv_event_t *e) {
 		bool flick = (dy <= -FLICK_MIN_PX) &&
 					 (elapsed == 0 || ((flick_dist * 1000) / (int)elapsed >= FLICK_SPEED_PX_S));
 		if (!engaged && !flick) {
+			// A tap while it was sliding stopped it part way (PRESSED above).
+			if (lv_obj_get_y(saver) != 0) {
+				slide_to(sliding_out ? -screen_h : 0);
+			}
 			return;
 		}
 		engaged = false;

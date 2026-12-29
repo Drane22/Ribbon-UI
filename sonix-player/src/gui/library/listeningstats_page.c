@@ -642,6 +642,12 @@ static void render_recap_story(void) {
 		lv_obj_set_style_text_font(story_artist_name, afont, 0);
 		lv_label_set_text(story_artist_name, aname);
 		lv_obj_set_style_text_color(story_artist_name, pal.ink, 0);
+		// A name of three lines pushes the rest down onto the ribbon's folds,
+		// where it cannot be read.
+		lv_obj_update_layout(story_artist_name);
+		if (lv_obj_get_height(story_artist_name) > lv_font_get_line_height(afont) * 5 / 2) {
+			lv_obj_set_hidden(recap_wallpaper, true);
+		}
 
 		char m_num[32], m_line[96];
 		format_int_commas(cur_period.top_artist.minutes, m_num, sizeof(m_num));
@@ -1495,7 +1501,7 @@ static void build_recap_screen(gui_config_t *cfg) {
 	recap_wallpaper = lv_image_create(listeningrecap_screen);
 	lv_image_set_src(recap_wallpaper, &ribbon_midnight);
 	lv_obj_set_pos(recap_wallpaper, 0, 0);
-	lv_obj_set_size(recap_wallpaper, cfg->screen_width, cfg->screen_height);
+	lv_obj_set_size(recap_wallpaper, cfg->screen_width, theme_wallpaper_height(cfg->screen_height));
 	lv_image_set_inner_align(recap_wallpaper, LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_clickable(recap_wallpaper, false);
 
