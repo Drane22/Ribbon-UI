@@ -1659,8 +1659,9 @@ static void log_key_event(const char *node, const struct input_event *ev) {
 #define VOLUME_REPEAT_DELAY_MS 400
 #define VOLUME_REPEAT_PERIOD_MS 70
 
-// Hold the power key this long and the player shuts down instead of the
-// screen simply toggling.
+// Hold the power key this long and the power menu opens instead of the screen
+// simply toggling; keep holding and the player shuts down without being asked.
+#define POWER_MENU_PRESS_MS 700
 #define POWER_LONG_PRESS_MS 5000
 
 static uint32_t now_ms(void) {
@@ -2116,6 +2117,7 @@ static void *input_thread_func(void *arg) {
 	uint32_t held_since = 0;   // when it went down
 	uint32_t next_repeat = 0;  // when the next volume step is due
 	bool long_press_done = false;
+	bool menu_press_done = false; // this hold has asked for the power menu
 	// Next and previous do their work on the way up, so that holding them can
 	// mean something else. `deferred` says the press left a job for the release;
 	// `seeked` says the hold took it over and there is no longer one.
@@ -2141,7 +2143,7 @@ static void *input_thread_func(void *arg) {
 		if (key_repeats_held(held, info->headset)) {
 			timeout = (int)(next_repeat > now ? next_repeat - now : 0);
 		} else if (held == KEY_POWER && !long_press_done) {
-			uint32_t due = held_since + POWER_LONG_PRESS_MS;
+			uint32_t due = held_since + (menu_press_done ? POWER_LONG_PRESS_MS : POWER_MENU_PRESS_MS);
 			int32_t remaining = (int32_t)(due - now);
 			timeout = remaining > 0 ? remaining : 0;
 		}
@@ -2208,6 +2210,12 @@ static void *input_thread_func(void *arg) {
 				}
 				held_repeated = true;
 				next_repeat = now + (seeking ? SEEK_REPEAT_MS : VOLUME_REPEAT_PERIOD_MS);
+			} else if (held == KEY_POWER && !menu_press_done &&
+					   (int32_t)(now - (held_since + POWER_MENU_PRESS_MS)) >= 0) {
+				menu_press_done = true;
+				if (!suppressed) {
+					power_notify_menu_press();
+				}
 			} else if (held == KEY_POWER && !long_press_done &&
 					   (int32_t)(now - (held_since + POWER_LONG_PRESS_MS)) >= 0) {
 				long_press_done = true;
@@ -2295,6 +2303,7 @@ static void *input_thread_func(void *arg) {
 			bool seeks = key_seeks_held(held, info->headset);
 			next_repeat = held_since + (seeks ? SEEK_HOLD_MS : VOLUME_REPEAT_DELAY_MS);
 			long_press_done = false;
+			menu_press_done = false;
 			deferred = false;
 			seeked = false;
 			held_repeated = false;
@@ -2342,8 +2351,16 @@ static void *input_thread_func(void *arg) {
 
 			if (ev.code == KEY_POWER && ev.code == held && !long_press_done && !combo) {
 				// A release can reach poll at the same time as the hold deadline.
-				if ((uint32_t)(now_ms() - held_since) >= POWER_LONG_PRESS_MS) power_notify_long_press();
-				else power_notify_power_button();
+				uint32_t held_ms = now_ms() - held_since;
+				if (held_ms >= POWER_LONG_PRESS_MS) {
+					power_notify_long_press();
+				} else if (!menu_press_done) {
+					if (held_ms >= POWER_MENU_PRESS_MS) {
+						power_notify_menu_press();
+					} else {
+						power_notify_power_button();
+					}
+				}
 			}
 
 			if (ev.code == held) {
@@ -2368,6 +2385,7 @@ static void *input_thread_func(void *arg) {
 				}
 				held = -1;
 				long_press_done = false;
+				menu_press_done = false;
 				deferred = false;
 				seeked = false;
 				held_repeated = false;

@@ -143,10 +143,10 @@ class RibbonAppearanceTest(unittest.TestCase):
             (root / "sd").mkdir()
             (root / "config.ini").write_text("[ui]\nlanguage = English\nstartup_animation = 0\n"
                                              "[clock]\nconfigured = 1\n")
-            before_hold = root / "after-shorter-hold.png"
+            before_hold = root / "after-press.png"
             after_hold = root / "still-running.png"
-            log = self.run_ui(root, 800, ["key p 2200", "wait 700", f"shot {before_hold}",
-                                         "key p 6000", f"shot {after_hold}"])
+            log = self.run_ui(root, 800, ["key p", "wait 700", f"shot {before_hold}",
+                                         "key p 6000", "wait 3000", f"shot {after_hold}"])
             self.assertTrue(before_hold.exists())
             self.assertIn("power: screen off", log)
             self.assertIn("power held, shutting down", log)

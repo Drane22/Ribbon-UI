@@ -12,6 +12,7 @@
 #include "src/gui/shell/theme.h"
 #include "src/system/bluetooth/airpods.h"
 #include "src/system/core/lang.h"
+#include "src/system/device/power.h"
 
 lv_obj_t *airpodspage_screen;
 
@@ -137,6 +138,7 @@ static const lv_image_dsc_t *case_icon(airpods_model_t model) {
 static void set_column(int index, const lv_image_dsc_t *art, const airpods_level_t *level) {
 	lv_obj_set_hidden(columns[index], false);
 	lv_image_set_src(column_art[index], art);
+	lv_obj_set_style_arc_color(column_ring[index], theme()->surface_pressed, 0);
 
 	// A part that is not reporting -- an earbud sitting in the case, a case
 	// that has not been opened -- is drawn faint with a dash instead of a
@@ -484,6 +486,7 @@ void airpodspage_init(gui_config_t *cfg) {
 
 	poll_timer = lv_timer_create(poll_cb, POLL_MS, NULL);
 	lv_timer_pause(poll_timer);
+	power_slow_in_standby(poll_timer, 2000); // a page left open keeps this running in the dark
 
 	lv_obj_add_event_cb(airpodspage_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	lv_obj_add_event_cb(airpodspage_screen, screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);

@@ -17,6 +17,7 @@
 #include "src/system/library/library.h"
 #include "src/system/core/logging.h"
 #include "src/system/core/config.h"
+#include "src/system/device/power.h"
 
 lv_obj_t *devoptions_screen;
 
@@ -285,6 +286,7 @@ void devoptions_init(gui_config_t *cfg) {
 
 	adb_poll_timer = lv_timer_create(adb_poll_cb, ADB_POLL_MS, NULL);
 	lv_timer_pause(adb_poll_timer);
+	power_slow_in_standby(adb_poll_timer, 2000); // a page left open keeps this running in the dark
 
 	lv_obj_add_event_cb(devoptions_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	lv_obj_add_event_cb(devoptions_screen, screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);

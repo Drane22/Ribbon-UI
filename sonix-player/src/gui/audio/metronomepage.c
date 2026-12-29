@@ -589,4 +589,5 @@ void metronomepage_init(gui_config_t *cfg) {
 
 	frame_timer = lv_timer_create(frame_cb, FRAME_MS, NULL);
 	lv_timer_pause(frame_timer);
+	power_slow_in_standby(frame_timer, 1000); // a page left open keeps this running in the dark
 }

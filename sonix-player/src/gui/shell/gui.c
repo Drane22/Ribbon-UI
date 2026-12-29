@@ -50,6 +50,7 @@
 #include "src/gui/library/textview.h"
 #include "src/gui/shell/morepage.h"
 #include "src/gui/shell/popover.h"
+#include "src/gui/shell/powermenu.h"
 #include "src/gui/nowplaying/trackmenu.h"
 #include "src/gui/library/music.h"
 #include "src/gui/audio/eqsettings.h"
@@ -498,7 +499,7 @@ static void modal_init(gui_config_t *cfg) {
 	lv_bar_set_value(modal_bar, 0, LV_ANIM_OFF);
 	lv_obj_set_style_radius(modal_bar, 4, 0);
 	lv_obj_set_style_radius(modal_bar, 4, LV_PART_INDICATOR);
-	lv_obj_set_style_bg_color(modal_bar, theme()->accent, LV_PART_INDICATOR);
+	lv_obj_add_style(modal_bar, &theme_style_accent_bg, LV_PART_INDICATOR);
 	lv_obj_set_hidden(modal_bar, true);
 }
 
@@ -572,17 +573,32 @@ static void volume_async_cb(void *user_data) {
 // level themselves, so across the bridge like the key above.
 void gui_notify_volume(int percent) { gui_post(volume_async_cb, (void *)(intptr_t)percent); }
 
+// Every game, not only the arcade's.
+static bool pause_games(void) {
+	bool paused = arcade_shell_pause_for_screen_off();
+	paused = flappybird_pause_for_screen_off() || paused;
+	return gearboyplay_pause_for_screen_off() || paused;
+}
+
 static bool prepare_sleep_screen(void) {
 	bool paused = false;
 	if (!power_screen_is_on()) {
-		// Every game, not only the arcade's: a tap or a key on waking must not
-		// land in a run that kept going in the dark.
-		paused = arcade_shell_pause_for_screen_off();
-		paused = flappybird_pause_for_screen_off() || paused;
-		paused = gearboyplay_pause_for_screen_off() || paused;
+		// A tap or a key on waking must not land in a run that kept going in
+		// the dark, nor on a power menu left open.
+		paused = pause_games();
+		powermenu_close();
+	} else {
+		theme_auto_tick(); // the hour may have come round in the dark
 	}
 	return screensaver_prepare() || paused;
 }
+
+static void open_power_menu(void) {
+	pause_games();
+	powermenu_show();
+}
+
+static void power_held_off(void) { powermenu_goodbye(false); }
 
 void gui_init(gui_config_t *cfg) {
 	// Colours first: every screen below styles itself from the active palette.
@@ -781,7 +797,7 @@ void gui_init(gui_config_t *cfg) {
 		switcher_attach_back_gesture(back_swipe_screens[i]);
 	}
 
-	quickpanel_init(cfg); // above the pages, under the popover/power menu
+	quickpanel_init(cfg); // above the pages, under the popover
 	popover_init(); // last: its veil must sit above the other top-layer chrome
 	powersettings_init(cfg);
 	confirm_init(cfg);
@@ -793,6 +809,8 @@ void gui_init(gui_config_t *cfg) {
 	// player tells it to let go of the artwork before freeing it, because a
 	// track can change while the screensaver sits behind a blanked panel.
 	power_set_wake_hook(prepare_sleep_screen);
+	powermenu_init(cfg);
+	power_set_hold_hooks(open_power_menu, power_held_off);
 	player_set_cover_release_cb(screensaver_release_artwork);
 
 	// The notice card: the interface's card style, wrapping, and only as tall

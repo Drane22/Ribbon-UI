@@ -227,6 +227,9 @@ static const char *const SCHEMA_INDEXES[] = {
 	// which the single-column index it replaces did.
 	"CREATE INDEX IF NOT EXISTS media_album_key_idx ON MEDIA_TABLE(album, album_key, year, ctime)",
 	"DROP INDEX IF EXISTS media_album_idx",
+	// Empty in a healthy library: it answers "is any key still missing", asked
+	// at every open, without walking the whole index above.
+	"CREATE INDEX IF NOT EXISTS media_album_key_null_idx ON MEDIA_TABLE(album_key) WHERE album_key IS NULL",
 	// The same for the artist and album artist lists by date.
 	"CREATE INDEX IF NOT EXISTS media_artist_ctime_idx ON MEDIA_TABLE(artist, ctime)",
 	"DROP INDEX IF EXISTS media_artist_idx",
@@ -1084,6 +1087,24 @@ static bool exec_quiet(const char *sql) {
 	return sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
 }
 
+// Several writes as one, whether or not a transaction is already open on this
+// connection. A scan keeps one open across the whole card and lets go of the
+// lock between files, so a BEGIN here would fail and the COMMIT after it would
+// end the scan's own. A savepoint nests in it, and is a transaction by itself
+// when there is none. Hold db_lock from one to the other.
+static bool batch_begin(void) { return exec("SAVEPOINT batch"); }
+
+// Keeps the writes, or drops them when `ok` is false or they cannot be
+// committed. Returns whether they were kept.
+static bool batch_end(bool ok) {
+	if (ok && exec("RELEASE batch")) {
+		return true;
+	}
+	exec("ROLLBACK TO batch");
+	exec("RELEASE batch");
+	return false;
+}
+
 // A monotonic millisecond reading, only ever used as a difference.
 static uint32_t now_ms(void) {
 	struct timespec now;
@@ -1362,6 +1383,11 @@ static bool db_open_file(const char *db_path) {
 		db = NULL;
 		return false;
 	}
+
+	// SonixLink reads the file through connections of its own, and a commit that
+	// meets one of them mid-read fails at once unless told to wait: a scan would
+	// stop there, and a star or a play count would be lost.
+	sqlite3_busy_timeout(db, 1000);
 
 	// Every ORDER BY in the schema names this collation; without it the
 	// queries fail outright rather than sorting badly.
@@ -2388,9 +2414,9 @@ int library_fav_add_many(const library_fav_row_t *rows, int count) {
 	pthread_mutex_lock(&db_lock);
 	int starred = 0;
 	if (db) {
-		exec("BEGIN");
+		bool batched = batch_begin();
 		sqlite3_stmt *stmt = NULL;
-		bool ok = sqlite3_prepare_v2(db,
+		bool ok = batched && sqlite3_prepare_v2(db,
 									 "INSERT OR IGNORE INTO FAVOURITES(path,name,artist,added_at)"
 									 " VALUES(?,?,?,strftime('%s','now'))",
 									 -1, &stmt, NULL) == SQLITE_OK;
@@ -2407,7 +2433,9 @@ int library_fav_add_many(const library_fav_row_t *rows, int count) {
 			sqlite3_reset(stmt);
 		}
 		sqlite3_finalize(stmt);
-		exec(ok ? "COMMIT" : "ROLLBACK");
+		if (batched) {
+			ok = batch_end(ok);
+		}
 		if (!ok) {
 			starred = 0;
 		}
@@ -2425,9 +2453,9 @@ int library_fav_remove_many(const char *const *paths, int count) {
 	pthread_mutex_lock(&db_lock);
 	int removed = 0;
 	if (db) {
-		exec("BEGIN");
+		bool batched = batch_begin();
 		sqlite3_stmt *stmt = NULL;
-		bool ok = sqlite3_prepare_v2(db, "DELETE FROM FAVOURITES WHERE path=?", -1, &stmt, NULL) == SQLITE_OK;
+		bool ok = batched && sqlite3_prepare_v2(db, "DELETE FROM FAVOURITES WHERE path=?", -1, &stmt, NULL) == SQLITE_OK;
 		for (int i = 0; i < count && ok; i++) {
 			if (!paths[i] || !paths[i][0]) {
 				continue;
@@ -2438,7 +2466,9 @@ int library_fav_remove_many(const char *const *paths, int count) {
 			sqlite3_reset(stmt);
 		}
 		sqlite3_finalize(stmt);
-		exec(ok ? "COMMIT" : "ROLLBACK");
+		if (batched) {
+			ok = batch_end(ok);
+		}
 		if (!ok) {
 			removed = 0;
 		}
@@ -5190,6 +5220,7 @@ static void scan_directory(const char *path, int depth) {
 
 static void prune_links(void);
 static void prune_names(void);
+static void playlist_writers_wait_locked(void);
 
 // A scan: the tables emptied, the card walked, every file read.
 static void full_scan_run(void) {
@@ -5200,6 +5231,7 @@ static void full_scan_run(void) {
 	}
 
 	pthread_mutex_lock(&db_lock);
+	playlist_writers_wait_locked();
 	exec("DELETE FROM MEDIA_TABLE");
 	exec("DELETE FROM ALBUM_TABLE");
 	exec("DELETE FROM ALBUM_GROUP_TABLE");
@@ -6196,6 +6228,7 @@ static int update_take_out(const walk_t *w) {
 		return 0;
 	}
 	pthread_mutex_lock(&db_lock);
+	playlist_writers_wait_locked();
 	int total = count_rows("SELECT COUNT(*) FROM MEDIA_TABLE");
 	int going = walk_gone_rows(w);
 	if (going > 0 && going >= total) {
@@ -6434,6 +6467,7 @@ static void update_run(void) {
 			reading = true;
 
 			pthread_mutex_lock(&db_lock);
+			playlist_writers_wait_locked();
 			if (!exec("BEGIN")) {
 				scan_db_failed = true;
 				scan_cancel = true;
@@ -7351,11 +7385,24 @@ int library_playlist_rows(const char *name, library_playlist_row_t **rows_out) {
 // instead, which is slower and just as correct.
 // ---------------------------------------------------------------------------
 
+// Writers with a transaction of their own open. A scan starting meanwhile waits
+// for them (playlist_writers_wait_locked), since its BEGIN would fail.
+static int playlist_writers;
+
 struct library_playlist_writer {
 	sqlite3_stmt *stmt;
 	bool failed;
 	bool owns_transaction;
 };
+
+// On the scan's thread, holding db_lock, which is let go while waiting.
+static void playlist_writers_wait_locked(void) {
+	while (playlist_writers > 0) {
+		pthread_mutex_unlock(&db_lock);
+		usleep(20 * 1000);
+		pthread_mutex_lock(&db_lock);
+	}
+}
 
 library_playlist_writer_t *library_playlist_write_begin(const char *name) {
 	char quoted[PLAYLIST_TABLE_MAX];
@@ -7377,6 +7424,7 @@ library_playlist_writer_t *library_playlist_write_begin(const char *name) {
 		return NULL;
 	}
 	writer->owns_transaction = exec_quiet("BEGIN");
+	playlist_writers += writer->owns_transaction ? 1 : 0;
 	pthread_mutex_unlock(&db_lock);
 	return writer;
 }
@@ -7409,7 +7457,11 @@ bool library_playlist_write_end(library_playlist_writer_t *writer, bool keep) {
 	pthread_mutex_lock(&db_lock);
 	sqlite3_finalize(writer->stmt);
 	if (writer->owns_transaction) {
-		exec(ok ? "COMMIT" : "ROLLBACK");
+		playlist_writers--;
+		if (!exec(ok ? "COMMIT" : "ROLLBACK") && ok) {
+			exec("ROLLBACK");
+			ok = false;
+		}
 	} else if (!ok) {
 		// Nothing to roll back to, since every row went in on its own. The
 		// half-written playlist is dropped instead, which is what a rollback
@@ -7497,9 +7549,9 @@ bool library_playlist_move(const char *name, int from, int to) {
 	ok = keys != NULL && got == span;
 
 	if (ok) {
-		exec("BEGIN");
+		bool batched = batch_begin();
 		sqlite3_stmt *stmt = NULL;
-		ok = sqlite3_prepare_v2(db, write_sql, -1, &stmt, NULL) == SQLITE_OK;
+		ok = batched && sqlite3_prepare_v2(db, write_sql, -1, &stmt, NULL) == SQLITE_OK;
 
 		// A key below every real one: idx is INTEGER PRIMARY KEY and the table
 		// is written with positive values only, so nothing can be sitting here.
@@ -7539,7 +7591,9 @@ bool library_playlist_move(const char *name, int from, int to) {
 		}
 
 		sqlite3_finalize(stmt);
-		exec(ok ? "COMMIT" : "ROLLBACK");
+		if (batched) {
+			ok = batch_end(ok);
+		}
 		if (ok) {
 			bump_generation(GEN_PLAYLISTS);
 		}
@@ -7636,8 +7690,8 @@ int library_playlist_remove_positions(const char *name, const int *positions, in
 			sqlite3_finalize(stmt);
 		}
 
-		exec("BEGIN");
-		bool ok = sqlite3_prepare_v2(db, delete_sql, -1, &stmt, NULL) == SQLITE_OK;
+		bool batched = batch_begin();
+		bool ok = batched && sqlite3_prepare_v2(db, delete_sql, -1, &stmt, NULL) == SQLITE_OK;
 		for (int i = 0; i < found && ok; i++) {
 			sqlite3_bind_int64(stmt, 1, keys[i]);
 			ok = sqlite3_step(stmt) == SQLITE_DONE;
@@ -7645,7 +7699,9 @@ int library_playlist_remove_positions(const char *name, const int *positions, in
 			sqlite3_reset(stmt);
 		}
 		sqlite3_finalize(stmt);
-		exec(ok ? "COMMIT" : "ROLLBACK");
+		if (batched) {
+			ok = batch_end(ok);
+		}
 		if (!ok) {
 			removed = 0;
 		}
@@ -7814,7 +7870,7 @@ void library_queue_save(const char *const *paths, int count, int current_index, 
 		return;
 	}
 
-	sqlite3_exec(db, "BEGIN", NULL, NULL, NULL);
+	bool batched = batch_begin();
 	sqlite3_exec(db, "DELETE FROM PLAYBACK_QUEUE", NULL, NULL, NULL);
 	// The two forms are exclusive: a queue written out as rows has to retire
 	// whichever query was standing, or the next boot would restore that instead
@@ -7847,7 +7903,9 @@ void library_queue_save(const char *const *paths, int count, int current_index, 
 		sqlite3_finalize(stmt);
 	}
 
-	sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
+	if (batched) {
+		batch_end(true);
+	}
 	pthread_mutex_unlock(&db_lock);
 }
 

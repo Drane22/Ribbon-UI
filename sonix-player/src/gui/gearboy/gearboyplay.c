@@ -806,6 +806,16 @@ static void screen_unloaded_cb(lv_event_t *e) {
 	topbar_set_hidden(false);
 }
 
+void gearboyplay_stop_for_power_off(void) {
+	if (!game_image) {
+		return;
+	}
+	gbinput_stop();
+	lv_image_set_src(game_image, NULL); // before the frame buffer is freed
+	game_dsc.data = NULL;
+	gearboy_stop();
+}
+
 void gearboyplay_open(const char *rom_path, const char *title) {
 	if (!rom_path || !rom_path[0]) {
 		return;

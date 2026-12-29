@@ -21,6 +21,7 @@
 #include "src/system/core/lang.h"
 #include "src/system/device/system.h"
 #include "src/system/net/wifi.h"
+#include "src/system/device/power.h"
 
 lv_obj_t *dlna_screen;
 
@@ -411,6 +412,7 @@ void dlna_page_init(gui_config_t *cfg) {
 
 	page_timer = lv_timer_create(page_poll_cb, PAGE_POLL_MS, NULL);
 	lv_timer_pause(page_timer);
+	power_slow_in_standby(page_timer, 2000); // a page left open keeps this running in the dark
 
 	// This timer never stops, not even with the screen off: it is the bridge
 	// between the network thread and playback, and a phone pushing a track

@@ -118,7 +118,7 @@ void replaygain_process(short *frames, int frame_count, int channels) {
 		// The product can exceed 16 bits when the gain is above unity. The peak
 		// check above makes that rare, not impossible: a tag can lie about its
 		// own peak.
-		int v = (frames[i] * g) >> 15;
+		int64_t v = ((int64_t)frames[i] * g) >> 15; // up to +12 dB does not fit in 32 bits
 		if (v > 32767) {
 			v = 32767;
 		} else if (v < -32768) {

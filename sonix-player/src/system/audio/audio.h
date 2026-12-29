@@ -146,8 +146,12 @@ audio_status_t audio_get_status(void);
 // natural track completion (auto-advance) from a deliberate stop.
 bool audio_take_completion(void);
 
+// The same for a track that could not be played, or stopped well short of its
+// length. Never both for one track.
+bool audio_take_failure(void);
+
 // Called on the playback thread the moment a track reaches its end on its
-// own, so the controller can start the next one while the held PCM still has
+// own, or fails (audio_take_failure), so the controller can start the next one while the held PCM still has
 // its queue to play (see gapless). Must not block; NULL clears it.
 void audio_set_completion_hook(void (*hook)(void));
 

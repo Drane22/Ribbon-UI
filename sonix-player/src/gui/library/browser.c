@@ -28,6 +28,7 @@
 #include "src/gui/shell/theme.h"
 #include "src/system/library/cue.h"
 #include "src/system/library/folderorder.h"
+#include "src/system/library/playlists.h"
 #include "src/system/playback/device_state.h"
 #include "src/gui/shell/toast.h"
 #include "src/system/playback/playlist.h"
@@ -853,6 +854,122 @@ static void selection_send(send_t to) {
 	pthread_t thread;
 	if (pthread_create(&thread, NULL, gather_worker, g) != 0) {
 		gather_done_cb(g);
+		return;
+	}
+	pthread_detach(thread);
+}
+
+// ---------------------------------------------------------------------------
+// Playlists out of folders
+// ---------------------------------------------------------------------------
+
+#define FOLDER_PLAYLIST_NAME_MAX 180 // bytes; playlists take 200
+
+typedef struct {
+	char folder[PATH_BUF];
+	bool per_subfolder;
+	int made;
+	int failed;
+} folder_job_t;
+
+// One playlist from `folder`, named after it: everything under it, or only the
+// tracks lying in it. A folder without music makes nothing, and is no failure.
+// `suffix` goes after the name.
+static void folder_playlist(folder_job_t *job, const char *folder, bool deep, const char *suffix) {
+	const char *slash = strrchr(folder, '/');
+	char name[FOLDER_PLAYLIST_NAME_MAX + 8];
+	snprintf(name, FOLDER_PLAYLIST_NAME_MAX + 1, "%s", slash ? slash + 1 : folder);
+	// Cut between characters, not inside one.
+	size_t len = strlen(name);
+	if (slash && strlen(slash + 1) > len) {
+		while (len > 0 && ((unsigned char)slash[1 + len] & 0xC0) == 0x80) {
+			len--;
+		}
+		name[len] = '\0';
+	}
+
+	len = strlen(name);
+	snprintf(name + len, sizeof(name) - len, "%s", suffix);
+
+	gather_t *g = calloc(1, sizeof(*g));
+	if (!g) {
+		job->failed++;
+		return;
+	}
+	g->sheets = malloc(sizeof(*g->sheets)); // NULL only leaves cue sheets unsplit
+	// Started at the depth limit, the walk goes into no folder below.
+	gather_walk(g, folder, deep ? 0 : GATHER_MAX_DEPTH);
+	if (g->count > 0) {
+		if (playlists_write(name, (const char *const *)g->paths, g->count) > 0) {
+			job->made++;
+		} else {
+			job->failed++;
+		}
+	}
+	gather_free(g);
+}
+
+static void folder_job_done_cb(void *arg) {
+	folder_job_t *job = arg;
+	gathering = false;
+	toast_busy_end();
+	if (job->failed > 0) {
+		toast_error("playlist_cannot_create_the_playlist");
+	} else if (job->made == 0) {
+		toast_error("browser_no_audio_files");
+	} else {
+		char text[96];
+		snprintf(text, sizeof(text), tr("playlists_made"), job->made);
+		toast_success(text);
+	}
+	free(job);
+}
+
+static void *folder_job_worker(void *arg) {
+	folder_job_t *job = arg;
+	thread_be_low_priority("folder playlist");
+	if (!job->per_subfolder) {
+		folder_playlist(job, job->folder, true, "");
+	} else {
+		const char *own = strrchr(job->folder, '/');
+		own = own ? own + 1 : job->folder;
+		bool same_name = false; // Music/Music: the loose tracks need another name
+		listing_t l = {0};
+		if (list_directory(job->folder, &l, NULL, NULL)) {
+			for (size_t i = 0; i < l.count; i++) {
+				char path[PATH_BUF];
+				if (l.entries[i].is_dir && snprintf(path, sizeof(path), "%s/%s", job->folder,
+													l.pool + l.entries[i].file_offset) < (int)sizeof(path)) {
+					folder_playlist(job, path, true, "");
+					same_name = same_name || strcasecmp(l.pool + l.entries[i].file_offset, own) == 0;
+				}
+			}
+		}
+		free(l.entries);
+		free(l.pool);
+		folder_playlist(job, job->folder, false, same_name ? " 2" : "");
+	}
+	gui_post(folder_job_done_cb, job);
+	return NULL;
+}
+
+void browser_playlist_from_folder(const char *folder, bool per_subfolder) {
+	if (!folder || !folder[0] || gathering) {
+		return;
+	}
+	folder_job_t *job = calloc(1, sizeof(*job));
+	if (!job) {
+		return;
+	}
+	snprintf(job->folder, sizeof(job->folder), "%s", folder);
+	job->per_subfolder = per_subfolder;
+
+	gathering = true;
+	toast_busy("browser_gathering_tracks");
+	pthread_t thread;
+	if (pthread_create(&thread, NULL, folder_job_worker, job) != 0) {
+		job->failed++;
+		folder_job_done_cb(job);
 		return;
 	}
 	pthread_detach(thread);

@@ -27,6 +27,12 @@ void browser_refresh(void);
 bool browser_go_up(void);
 bool browser_can_go_up(void); // true when the chevron/swipe walks up a folder instead of leaving
 
+// Turns the music under `folder` into playlists, in the background with a card
+// that says so: one, named after the folder, with everything in it; or, with
+// `per_subfolder`, one for each folder inside it, plus one named after `folder`
+// for tracks lying loose in it. A playlist already called that is replaced.
+void browser_playlist_from_folder(const char *folder, bool per_subfolder);
+
 // Opens a directory directly. Only the soak test uses this; the player itself
 // navigates through the rows and the back button.
 void browser_open_dir_public(const char *path);

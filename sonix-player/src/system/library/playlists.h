@@ -86,6 +86,13 @@ bool playlists_has_track(const char *name, const char *track_path);
 // library_playlist_remove_positions). Returns how many went.
 int playlists_remove_positions(const char *name, const int *positions, int count);
 
+// Makes `name` hold exactly these tracks, in this order, taking the place of a
+// playlist already called that. The old one is dropped only once the new rows
+// are all in. Returns how many went in; 0 leaves everything as it was. Names
+// come from the index, or off the card for tracks it has never seen: not for
+// the GUI thread.
+int playlists_write(const char *name, const char *const *paths, int count);
+
 // How many tracks a playlist holds: a COUNT over its table, so no card is
 // touched and nothing is read. The two are the same question, and
 // playlists_count_lines() is kept only as the older name for it.

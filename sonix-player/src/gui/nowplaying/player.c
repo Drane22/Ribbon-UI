@@ -30,6 +30,8 @@
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
 #include "src/gui/shell/toast.h"
+#include <unistd.h>
+#include "src/system/device/system.h"
 #include "src/gui/shell/topbar.h"
 #include "src/system/audio/audio.h"
 #include "src/system/audio/readahead.h"
@@ -73,6 +75,7 @@ lv_obj_t *player_screen;
 // Motion & polling timings (ms)
 #define POLL_PERIOD_PLAYING_MS 500
 #define POLL_PERIOD_IDLE_MS 2000
+#define POLL_PERIOD_DARK_MS 2000u // the screen off
 #define SMOOTH_PERIOD_MS 60
 #define POLLS_FAST_AFTER_STOP 4
 #define COVER_POLL_MS 30
@@ -2953,7 +2956,13 @@ static void apply_playback_status(audio_status_t status) {
 
 	bool settling = polls_since_stop < POLLS_FAST_AFTER_STOP;
 	if (progress_slider_timer) {
-		lv_timer_set_period(progress_slider_timer, (playing || settling) ? POLL_PERIOD_PLAYING_MS : POLL_PERIOD_IDLE_MS);
+		uint32_t period = (playing || settling) ? POLL_PERIOD_PLAYING_MS : POLL_PERIOD_IDLE_MS;
+		// In the dark nobody watches the bar. A book told to stop at the end of
+		// its chapter is stopped from this poll, and keeps the short one.
+		if (!power_screen_is_on() && !audiobook_stop_at_chapter_end()) {
+			period = LV_MAX(period, POLL_PERIOD_DARK_MS);
+		}
+		lv_timer_set_period(progress_slider_timer, period);
 		lv_timer_resume(progress_slider_timer);
 	}
 
@@ -3962,10 +3971,57 @@ static void handle_track_finished(void) {
 	}
 }
 
+// Damaged tracks in a row, none of which played for long.
+static int failures_in_a_row;
+#define FAILURES_MAX 25 // past this it is the card, not the files
+#define FAILURE_FORGET_SECS 5.0
+
+// The card can be gone before anything has noticed: the mount outlives it, but
+// its device node does not.
+static bool card_is_there(void) {
+	const char *device = storage_sd_device();
+	return storage_sd_ready() && (!device || access(device, F_OK) == 0);
+}
+
+// A damaged song is skipped. Anything else that fails stays where it is: a
+// stream whose download died would walk the queue through tracks that have not
+// arrived either, a book would lose its place, and without the card every
+// track fails.
+static void handle_track_failed(void) {
+	device_state_t state;
+	device_state_get(&state);
+	failures_in_a_row++;
+	bool skip = playing_local_file(&state) && card_is_there() && failures_in_a_row < playlist_count() &&
+				failures_in_a_row < FAILURES_MAX;
+
+	const char *slash = strrchr(state.current_file, '/');
+	const char *name = state.metadata.title[0] ? state.metadata.title : slash ? slash + 1 : state.current_file;
+	char text[sizeof(state.metadata.title) + 128];
+	bool moved = false;
+	if (skip) {
+		snprintf(text, sizeof(text), tr("player_skipped"), name);
+		// Repeat-one would only start the same file again.
+		moved = playlist_get_mode() == PLAYBACK_MODE_REPEAT_ONE && !device_state_stopping_after_track()
+					? device_state_next(NULL, 0)
+					: device_state_advance_auto(NULL, 0);
+	}
+	if (!moved) {
+		snprintf(text, sizeof(text), tr("player_cannot_play"), name);
+	}
+	fprintf(stderr, "player: '%s' failed, %s\n", state.current_file, moved ? "skipped" : "stopping there");
+	refresh_now_playing();
+	if (power_screen_is_on() && !dlna_owns_playback()) {
+		toast_error(text);
+	}
+}
+
 static void track_end_async(void *user) {
 	(void)user;
 	if (device_state_take_completion()) {
+		failures_in_a_row = 0;
 		handle_track_finished();
+	} else if (audio_take_failure()) {
+		handle_track_failed();
 	}
 }
 
@@ -3976,7 +4032,10 @@ static void track_end_hook(void) {
 static void update_progress(void) {
 	upnext_poll();
 	if (device_state_take_completion()) {
+		failures_in_a_row = 0;
 		handle_track_finished();
+	} else if (audio_take_failure()) {
+		handle_track_failed();
 	}
 
 	device_state_t state;
@@ -3995,6 +4054,10 @@ static void update_progress(void) {
 			last_serial = serial;
 			refresh_live_texts(&state);
 		}
+	}
+
+	if (state.status == AUDIO_STATUS_PLAYING && state.progress_current_secs >= FAILURE_FORGET_SECS) {
+		failures_in_a_row = 0;
 	}
 
 	apply_live_mode(state.live);
@@ -5618,7 +5681,7 @@ void player_init(gui_config_t *cfg) {
 
 	progress_slider_timer = lv_timer_create(progress_slider_timer_cb, POLL_PERIOD_IDLE_MS, NULL);
 	audio_set_completion_hook(track_end_hook);
-	power_slow_in_standby(progress_slider_timer, 2000);
+	power_slow_in_standby(progress_slider_timer, POLL_PERIOD_DARK_MS);
 
 	sleep_timer = lv_timer_create(sleep_timer_cb, 1000, NULL);
 	lv_timer_pause(sleep_timer);

@@ -313,7 +313,11 @@ bool playlists_add_track(const char *name, const char *track_path) {
 
 	// -1 when the length is unknown, which is also what M3U's #EXTINF
 	// takes for "unknown"; every player, the stock one included, accepts it.
-	row.seconds = decode_file_seconds(track_path);
+	// The index has it for a scanned track, which saves opening the file.
+	row.seconds = library_track_duration(track_path);
+	if (row.seconds <= 0) {
+		row.seconds = decode_file_seconds(track_path);
+	}
 
 	return library_playlist_append(name, &row);
 }
@@ -1205,6 +1209,45 @@ bool playlists_backup(const char *name, char *path_out, size_t path_size) {
 		copy_capped(path_out, path_size, target);
 	}
 	return true;
+}
+
+int playlists_write(const char *name, const char *const *paths, int count) {
+	if (!name_is_usable(name) || !paths || count <= 0) {
+		return 0;
+	}
+
+	// Beside the old one first, as playlists_import() does. A leftover from a
+	// write cut short is cleared.
+	char temp[201];
+	snprintf(temp, sizeof(temp), "%s", "(folder import)");
+	if (library_playlist_exists(temp)) {
+		library_playlist_drop(temp);
+	}
+	library_playlist_writer_t *writer = library_playlist_write_begin(temp);
+	if (!writer) {
+		return 0;
+	}
+	int written = 0;
+	bool ok = true;
+	for (int i = 0; i < count && ok; i++) {
+		library_playlist_row_t row = {{0}, {0}, {0}, -1, true};
+		copy_capped(row.path, sizeof(row.path), paths[i]);
+		playlists_track_names(paths[i], row.title, sizeof(row.title), row.artist, sizeof(row.artist));
+		row.seconds = library_track_duration(paths[i]);
+		ok = library_playlist_write_row(writer, &row);
+		written += ok ? 1 : 0;
+	}
+	if (!library_playlist_write_end(writer, ok)) {
+		library_playlist_drop(temp);
+		return 0;
+	}
+	if (library_playlist_exists(name) && !library_playlist_drop(name)) {
+		library_playlist_drop(temp);
+		return 0;
+	}
+	// Should the rename fail, the tracks stay under the working name rather
+	// than being lost.
+	return library_playlist_rename(temp, name) ? written : 0;
 }
 
 bool playlists_file_stamp(const char *name, char *path_out, size_t path_size, long *mtime_out, long *size_out) {

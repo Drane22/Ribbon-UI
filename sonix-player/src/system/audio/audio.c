@@ -508,21 +508,28 @@ static int fade_gain_q10(double pos_secs, double total_secs) {
 	return gain;
 }
 
-static void fade_apply_s16(short *samples, int count, int gain) {
-	if (gain >= 1024) {
+// Takes `frames` from one gain to the other in a straight line. A block is a
+// tenth of a second or so, and one gain for all of it would make a short fade a
+// handful of audible steps.
+static void fade_apply(void *buffer, int frames, int channels, bool wide, int from, int to) {
+	if (frames <= 0 || (from >= 1024 && to >= 1024)) {
 		return;
 	}
-	for (int i = 0; i < count; i++) {
-		samples[i] = (short)(((int)samples[i] * gain) >> 10);
-	}
-}
-
-static void fade_apply_s32(int32_t *samples, int count, int gain) {
-	if (gain >= 1024) {
-		return;
-	}
-	for (int i = 0; i < count; i++) {
-		samples[i] = (int32_t)(((int64_t)samples[i] * gain) >> 10);
+	int32_t gain = from << 15; // Q25
+	int32_t step = ((to - from) * (1 << 15)) / frames;
+	for (int i = 0; i < frames; i++, gain += step) {
+		int32_t g = gain >> 10; // Q15
+		if (wide) {
+			int32_t *s = (int32_t *)buffer + (size_t)i * channels;
+			for (int c = 0; c < channels; c++) {
+				s[c] = (int32_t)(((int64_t)s[c] * g) >> 15);
+			}
+		} else {
+			short *s = (short *)buffer + (size_t)i * channels;
+			for (int c = 0; c < channels; c++) {
+				s[c] = (short)((s[c] * g) >> 15);
+			}
+		}
 	}
 }
 static bool stop_thread = false;
@@ -534,6 +541,9 @@ static bool seek_request = false;
 // opposed to being stopped/replaced by the user). Consumed via
 // audio_take_completion() so the controller can auto-advance.
 static bool track_completed = false;
+// Set instead when the track could not be played, or not to its end. Consumed
+// through audio_take_failure().
+static bool track_failed = false;
 static void (*completion_hook)(void);
 
 void audio_set_completion_hook(void (*hook)(void)) { completion_hook = hook; }
@@ -549,6 +559,22 @@ void audio_set_completion_hook(void (*hook)(void)) { completion_hook = hook; }
 static void mark_stopped_unless_replaced(void) {
 	if (!play_request) {
 		playback_status = AUDIO_STATUS_STOPPED;
+	}
+}
+
+// Ends a track whose file is at fault. Says so only when it was playing: one
+// that was stopped, replaced or loaded paused has nobody waiting to move on.
+static void track_give_up(void) {
+	pthread_mutex_lock(&audio_mutex);
+	bool failed = audio_command == AUDIO_CMD_PLAY && !play_request;
+	if (!play_request) {
+		audio_command = AUDIO_CMD_STOP;
+		playback_status = AUDIO_STATUS_STOPPED;
+	}
+	track_failed = failed;
+	pthread_mutex_unlock(&audio_mutex);
+	if (failed && completion_hook) {
+		completion_hook();
 	}
 }
 
@@ -2755,10 +2781,11 @@ static void play_wav_file(const char *filepath) {
 	}
 	if (parsed != WAV_OK) {
 		fprintf(stderr, "Audio: Failed to parse WAV metadata: %s\n", filepath);
-		pthread_mutex_lock(&audio_mutex);
-		audio_command = AUDIO_CMD_STOP;
-		playback_status = AUDIO_STATUS_STOPPED;
-		pthread_mutex_unlock(&audio_mutex);
+		// A busy card can fail one open, as in play_decoded_file().
+		usleep(200 * 1000);
+		if (!retry_track_once(filepath, "cannot open")) {
+			track_give_up();
+		}
 		return;
 	}
 
@@ -2808,7 +2835,10 @@ static void play_wav_file(const char *filepath) {
 
 	int frame_bytes = info.channels * (info.out_bits / 8);
 	long paused_at_ms = 0; // when the current pause began (device power-down clock)
-	char *buffer = malloc(period_size * frame_bytes);
+	// How many frames the buffers hold. A reroute can hand back a longer period
+	// than the one they were made for.
+	snd_pcm_uframes_t buffer_frames = period_size;
+	char *buffer = malloc(buffer_frames * frame_bytes);
 	// What is read from the file, when it is not already what the device takes.
 	unsigned char *raw = NULL;
 	if (buffer && wav_needs_conversion(&info)) {
@@ -2996,7 +3026,7 @@ static void play_wav_file(const char *filepath) {
 						pthread_mutex_unlock(&audio_mutex);
 						break;
 					}
-					if (new_period > period_size) {
+					if (new_period > buffer_frames) {
 						char *bigger = realloc(buffer, new_period * frame_bytes);
 						if (bigger) {
 							buffer = bigger;
@@ -3020,6 +3050,7 @@ static void play_wav_file(const char *filepath) {
 							break;
 						}
 						buffer = bigger;
+						buffer_frames = new_period;
 					}
 					period_size = new_period;
 					fprintf(stderr, "audio[%ld]: device taken back for the unpause\n", log_ms());
@@ -3058,7 +3089,7 @@ static void play_wav_file(const char *filepath) {
 		// metadata, not audio.
 		health_mark(&health);
 		int64_t left = info.data_size - read_pos;
-		size_t want = period_size * (size_t)src_frame_bytes;
+		size_t want = (period_size < buffer_frames ? period_size : buffer_frames) * (size_t)src_frame_bytes;
 		if ((int64_t)want > left) {
 			want = left > 0 ? (size_t)left : 0;
 		}
@@ -3100,10 +3131,7 @@ static void play_wav_file(const char *filepath) {
 				if (retry_track_once(filepath, "nothing read")) {
 					break;
 				}
-				pthread_mutex_lock(&audio_mutex);
-				audio_command = AUDIO_CMD_STOP;
-				playback_status = AUDIO_STATUS_STOPPED;
-				pthread_mutex_unlock(&audio_mutex);
+				track_give_up();
 				break;
 			}
 
@@ -3130,16 +3158,15 @@ static void play_wav_file(const char *filepath) {
 		snd_pcm_uframes_t frames_to_write = (snd_pcm_uframes_t)frames_read;
 		int sleep_gain = sleep_gain_q10;
 		if ((fade_enabled && !pure_now()) || sleep_gain < 1024) {
-			int gain = fade_enabled && !pure_now()
-						   ? fade_gain_q10((double)bytes_played / bytes_per_sec, (double)info.data_size / bytes_per_sec)
-						   : 1024;
-			gain = (gain * sleep_gain) >> 10; // the sleep fade applies even bit-perfect: it is a stop
-			int samples = (int)frames_to_write * info.channels;
-			if (info.out_bits == 32) {
-				fade_apply_s32((int32_t *)buffer, samples, gain);
-			} else {
-				fade_apply_s16((short *)buffer, samples, gain);
+			int from = 1024, to = 1024;
+			if (fade_enabled && !pure_now()) {
+				double at = (double)bytes_played / bytes_per_sec;
+				double length = (double)info.data_size / bytes_per_sec;
+				from = fade_gain_q10(at, length);
+				to = fade_gain_q10(at + (double)frames_to_write / info.sample_rate, length);
 			}
+			// The sleep fade applies even bit-perfect: it is a stop.
+			fade_apply(buffer, (int)frames_to_write, info.channels, info.out_bits == 32, (from * sleep_gain) >> 10, (to * sleep_gain) >> 10);
 		}
 
 		// The volume, when it is this side of the cable and not in a register:
@@ -3303,10 +3330,7 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 
 	if (!dec) {
 		fprintf(stderr, "Audio: Failed to open decoder for: %s\n", filepath);
-		pthread_mutex_lock(&audio_mutex);
-		audio_command = AUDIO_CMD_STOP;
-		playback_status = AUDIO_STATUS_STOPPED;
-		pthread_mutex_unlock(&audio_mutex);
+		track_give_up();
 		return;
 	}
 
@@ -3655,9 +3679,11 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 					// back over them so resuming carries on from where the
 					// sound actually stopped instead of skipping a beat.
 					uint64_t played_frames = (uint64_t)(bytes_played / frame_bytes);
-					uint64_t rewind_frames = (uint64_t)(rewind_bytes / frame_bytes);
+					// Queued frames are output; at 2x each is two of the file's.
+					uint64_t rewind_frames = (uint64_t)((double)(rewind_bytes / frame_bytes) * speed_factor(stretch));
 					uint64_t resume_frame = played_frames > rewind_frames ? played_frames - rewind_frames : 0;
 					if (decoder_seek_to_frame(dec, resume_frame)) {
+						speed_reset(stretch);
 						if (decim_factor > 1) {
 							decimate_reset(&decim);
 						}
@@ -3777,7 +3803,9 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			int now_route = alsa_output_key();
 			if (now_route != track_route) {
 				track_route = now_route;
-				if (!pcm_reroute(&pcm_handle, channels, out_rate, out_bits, &period_size)) {
+				// The format the device was opened in, which for resampled
+				// Bluetooth is not the decoder's.
+				if (!pcm_reroute(&pcm_handle, channels, pcm_rate, pcm_bits, &period_size)) {
 					fprintf(stderr, "Audio: reroute failed\n");
 					pthread_mutex_lock(&audio_mutex);
 					audio_command = AUDIO_CMD_STOP;
@@ -3911,24 +3939,20 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			// auto-advance, the next file would read short too, and the queue
 			// would walk on in silence. The card can be briefly unreadable
 			// after a spell with the screen off (the same reason decoder_open
-			// already retries), so the track gets one retry and then stops
-			// WITHOUT claiming it played.
+			// already retries), so the track gets one retry and is then given
+			// up on WITHOUT claiming it played (track_give_up).
 			if (bytes_played == 0) {
 				fprintf(stderr, "audio[%ld]: '%s' returned no audio at all\n", log_ms(), filepath);
 				if (retry_track_once(filepath, "nothing decoded")) {
 					break;
 				}
-				pthread_mutex_lock(&audio_mutex);
-				audio_command = AUDIO_CMD_STOP;
-				playback_status = AUDIO_STATUS_STOPPED;
-				pthread_mutex_unlock(&audio_mutex);
+				track_give_up();
 				break;
 			}
 
 			// End of track -- if it really is the end.
 			//
-			// The queue must never walk on by itself. It advances when a track
-			// reaches its end and in no other case. Two lies that look like an
+			// A track is only finished when it reached its end. Two lies that look like an
 			// end are rejected here:
 			//
 			//   * a stop or another track arrived while blocked in the last
@@ -3941,24 +3965,29 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 			//
 			// Without the second test the player walks itself through the whole
 			// list: every truncated track advances the queue, and the next one --
-			// not downloaded yet -- is truncated in turn.
+			// not downloaded yet -- is truncated in turn. So it is reported as a
+			// failure, and the player decides: a damaged file on the card is
+			// skipped, a dead download is not.
 			uint64_t declared = decoder_total_pcm_frames(dec);
 			uint64_t reached = (uint64_t)(bytes_played / frame_bytes);
 			bool cut_short = declared > 0 && sample_rate > 0 && reached + (uint64_t)sample_rate < declared;
 
 			pthread_mutex_lock(&audio_mutex);
+			bool pending = audio_command != AUDIO_CMD_PLAY || play_request;
 			bool natural_end = audio_command != AUDIO_CMD_STOP && !play_request && !cut_short;
+			track_failed = cut_short && !pending;
+			bool failed = track_failed;
 			audio_command = AUDIO_CMD_STOP;
 			playback_status = AUDIO_STATUS_STOPPED;
 			track_completed = natural_end;
 			pthread_mutex_unlock(&audio_mutex);
 			played_to_the_end = natural_end;
-			if (natural_end && completion_hook) {
+			if ((natural_end || failed) && completion_hook) {
 				completion_hook();
 			}
 
 			if (cut_short) {
-				fprintf(stderr, "audio[%ld]: '%s' stopped at %.1f s of %.1f: cut short, the queue stays put\n", log_ms(),
+				fprintf(stderr, "audio[%ld]: '%s' stopped at %.1f s of %.1f: cut short\n", log_ms(),
 						filepath, (double)reached / sample_rate, (double)declared / sample_rate);
 			}
 			break;
@@ -3967,16 +3996,15 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 		// The fade is a gain, so it is one more thing a DoP stream cannot have.
 		int sleep_gain = sleep_gain_q10;
 		if (!passthrough && ((fade_enabled && !pure_now()) || sleep_gain < 1024)) {
-			int gain = fade_enabled && !pure_now()
-						   ? fade_gain_q10((double)bytes_played / bytes_per_sec, (double)total_frames / sample_rate)
-						   : 1024;
-			gain = (gain * sleep_gain) >> 10;
-			int samples = (int)frames_read * channels;
-			if (out_bits == 32) {
-				fade_apply_s32((int32_t *)buffer, samples, gain);
-			} else {
-				fade_apply_s16((short *)buffer, samples, gain);
+			int from = 1024, to = 1024;
+			if (fade_enabled && !pure_now()) {
+				double at = (double)bytes_played / bytes_per_sec;
+				double length = (double)total_frames / sample_rate;
+				from = fade_gain_q10(at, length);
+				to = fade_gain_q10(at + (double)frames_read / out_rate, length);
 			}
+			// The sleep fade applies even bit-perfect: it is a stop.
+			fade_apply(buffer, (int)frames_read, channels, out_bits == 32, (from * sleep_gain) >> 10, (to * sleep_gain) >> 10);
 		}
 
 		// And the software volume, under the same rule and for the same reason:
@@ -4351,6 +4379,7 @@ int audio_play(const char *filepath) {
 	stream_lossy = false;
 	stream_codec[0] = '\0';
 	track_completed = false; // fresh playback; any prior completion is consumed
+	track_failed = false;
 	pthread_cond_signal(&audio_cond);
 	pthread_mutex_unlock(&audio_mutex);
 	playback_wake();
@@ -4506,6 +4535,7 @@ bool audio_suspend_freeze(int timeout_ms) {
 	seek_request = false;
 	seek_target_secs = -1.0;
 	track_completed = false;
+	track_failed = false;
 	hold_flush_request = true;
 	pthread_cond_broadcast(&audio_cond);
 	pthread_mutex_unlock(&audio_mutex);
@@ -4597,6 +4627,7 @@ void audio_stop(void) {
 	seek_request = false;
 	seek_target_secs = -1.0;
 	track_completed = false; // deliberate stop is not a natural completion
+	track_failed = false;
 	pthread_mutex_unlock(&audio_mutex);
 	playback_wake();
 }
@@ -4614,6 +4645,14 @@ bool audio_take_completion(void) {
 	track_completed = false;
 	pthread_mutex_unlock(&audio_mutex);
 	return completed;
+}
+
+bool audio_take_failure(void) {
+	pthread_mutex_lock(&audio_mutex);
+	bool failed = track_failed;
+	track_failed = false;
+	pthread_mutex_unlock(&audio_mutex);
+	return failed;
 }
 
 void audio_get_current_file(char *out, size_t out_size) {

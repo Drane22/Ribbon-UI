@@ -11,6 +11,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/settings/fwupdate.h"
 #include "src/gui/settings/settings.h"
+#include "src/gui/shell/powermenu.h"
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
@@ -75,12 +76,22 @@ static void firmware_clicked_cb(lv_event_t *e) {
 
 static void restart_confirmed(void *user) {
 	(void)user;
-	power_restart();
+	powermenu_goodbye(true);
+}
+
+static void off_confirmed(void *user) {
+	(void)user;
+	powermenu_goodbye(false);
 }
 
 static void restart_clicked(lv_event_t *e) {
 	(void)e;
 	confirm_show("system_restart", NULL, "system_restart", restart_confirmed, NULL);
+}
+
+static void off_clicked(lv_event_t *e) {
+	(void)e;
+	confirm_show("system_power_off", NULL, "system_power_off", off_confirmed, NULL);
 }
 
 static void factory_second_confirmed(void *user) {
@@ -312,6 +323,7 @@ void systempage_init(gui_config_t *cfg) {
 	// The SD card page is under Settings > Storage.
 	// Actions, not pages: settingsrow_action leaves off the chevron.
 	fwupdate_add_badge(settingsrow_action(container, "system_update_firmware", firmware_clicked_cb, NULL), false);
+	settingsrow_action(container, "system_power_off", off_clicked, NULL);
 	settingsrow_action(container, "system_restart", restart_clicked, NULL);
 	settingsrow_action(container, "system_factory_reset", factory_clicked_cb, NULL);
 

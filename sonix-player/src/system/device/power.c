@@ -45,6 +45,7 @@
 #include "src/system/device/axpcharge.h"
 #include "src/system/device/chargescreen.h"
 #include "src/gui/shell/gui.h"
+#include "src/gui/gearboy/gearboyplay.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -161,6 +162,9 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 // one, or three quick presses (off, on, off) would leave the screen on.
 static unsigned g_power_button_pending;
 static bool g_shutdown_pending;
+static bool g_menu_pending;
+static void (*g_menu_hook)(void);
+static void (*g_off_hook)(void);
 static uint32_t g_last_button_activity_ms; // last physical-button/explicit activity
 
 // --- Small sysfs helpers ---
@@ -1067,6 +1071,8 @@ static void power_finish(bool restart) {
 	// never be written.
 	device_state_remember_flush();
 
+	gearboyplay_stop_for_power_off();
+
 	// The time goes into the RTC before anything else, exactly as the stock
 	// player does on its way out: whatever the clock has learned since it was
 	// last set is otherwise lost the moment the power goes.
@@ -1285,7 +1291,7 @@ static void suspend_to_ram(void) {
 	// within a couple of seconds of the deadline would switch the device off in
 	// the user's hand.
 	pthread_mutex_lock(&g_lock);
-	bool user_woke_it = g_power_button_pending != 0 || g_shutdown_pending;
+	bool user_woke_it = g_power_button_pending != 0 || g_shutdown_pending || g_menu_pending;
 	pthread_mutex_unlock(&g_lock);
 
 	bool rtc_woke_it = rc == 0 && g_rtc_alarm_armed && !user_woke_it;
@@ -1784,14 +1790,29 @@ static void power_timer_cb(lv_timer_t *timer) {
 	pthread_mutex_lock(&g_lock);
 	bool shutdown = g_shutdown_pending;
 	g_shutdown_pending = false;
+	bool menu = g_menu_pending;
+	g_menu_pending = false;
 	unsigned presses = g_power_button_pending;
 	g_power_button_pending = 0;
 	pthread_mutex_unlock(&g_lock);
 	bool btn = presses != 0;
 
 	if (shutdown) {
-		power_shutdown();
+		if (g_off_hook) {
+			g_off_hook();
+		} else {
+			power_shutdown();
+		}
 		return;
+	}
+	if (menu && g_menu_hook) {
+		if (!g_screen_on) {
+			power_screen_on();
+		}
+		power_notify_activity();
+		lv_display_trigger_activity(g_disp);
+		now = lv_tick_get();
+		g_menu_hook();
 	}
 	if (btn) {
 		// Each press is a toggle, so an even number queued behind a slow
@@ -1919,6 +1940,18 @@ void power_notify_long_press(void) {
 	g_shutdown_pending = true;
 	pthread_mutex_unlock(&g_lock);
 	gui_post(power_button_now, NULL);
+}
+
+void power_notify_menu_press(void) {
+	pthread_mutex_lock(&g_lock);
+	g_menu_pending = true;
+	pthread_mutex_unlock(&g_lock);
+	gui_post(power_button_now, NULL);
+}
+
+void power_set_hold_hooks(void (*menu)(void), void (*off)(void)) {
+	g_menu_hook = menu;
+	g_off_hook = off;
 }
 
 // --- Runtime configuration ---

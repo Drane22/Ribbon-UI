@@ -18,6 +18,7 @@
 #include "src/gui/shell/topbar.h"
 #include "src/system/core/lang.h"
 #include "src/system/net/wifi.h"
+#include "src/system/device/power.h"
 
 lv_obj_t *wifisettings_screen;
 
@@ -1016,7 +1017,11 @@ static lv_obj_t *make_rows(lv_obj_t *parent) {
 	return box;
 }
 
+// The rows carry colours of their own: the poll draws them again.
+static void refresh_theme(void) { drawn_serial = 0xFFFFFFFFu; }
+
 void wifisettings_init(gui_config_t *cfg) {
+	theme_register_refresh(refresh_theme);
 	lv_obj_t *container = settingsrow_page(wifisettings_screen, cfg, "wi_fi");
 
 	settingsrow_toggle(container, "wi_fi", &wifi_switch, switch_changed_cb);
@@ -1059,6 +1064,7 @@ void wifisettings_init(gui_config_t *cfg) {
 
 	poll_timer = lv_timer_create(poll_cb, WIFI_PAGE_POLL_MS, NULL);
 	lv_timer_pause(poll_timer);
+	power_slow_in_standby(poll_timer, 2000); // a page left open keeps this running in the dark
 
 	lv_obj_add_event_cb(wifisettings_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	lv_obj_add_event_cb(wifisettings_screen, switched_elsewhere_cb, LV_EVENT_REFRESH, NULL);

@@ -548,6 +548,15 @@ static void boot_check_cb(lv_timer_t *timer) {
 	library_card_returned(sd_root);
 }
 
+// What was coloured by hand when the page was built.
+static void repaint_accent(void) {
+	lv_obj_set_style_text_color(count_label, theme()->accent, 0);
+	if (ok_button) {
+		lv_obj_set_style_bg_color(ok_button, theme()->accent, 0);
+		lv_obj_set_style_text_color(lv_obj_get_child(ok_button, 0), theme()->accent_ink, 0);
+	}
+}
+
 void libraryscan_init(gui_config_t *cfg) {
 	sd_root = cfg->sd_root_path;
 	pick_cfg = cfg;
@@ -583,7 +592,7 @@ void libraryscan_init(gui_config_t *cfg) {
 	// and the largest type on it.
 	count_label = lv_label_create(container);
 	lv_label_set_text(count_label, "0");
-	lv_obj_set_style_text_color(count_label, theme()->accent, 0);
+	repaint_accent();
 	lv_obj_set_style_text_font(count_label, &font_ui_32, 0);
 
 	status_label = lv_label_create(container);
@@ -596,6 +605,8 @@ void libraryscan_init(gui_config_t *cfg) {
 	cancel_button = make_button(libraryscan_screen, "cancel", lv_color_make(210, 66, 58), lv_color_white(), cancel_cb, cfg);
 	ok_button = make_button(libraryscan_screen, "ok", theme()->accent, theme()->accent_ink, ok_cb, cfg);
 	lv_obj_set_hidden(ok_button, true);
+	repaint_accent();
+	theme_register_refresh(repaint_accent);
 
 	poll_timer = lv_timer_create(poll_cb, SCAN_POLL_MS, NULL);
 	lv_timer_pause(poll_timer);

@@ -303,6 +303,26 @@ test-smart-mix: build_host/system/db/sqlite3_impl.o
 		-Wl,--gc-sections -lpthread -lm -ldl -o build_host/tests/smart_mix_tests
 	./build_host/tests/smart_mix_tests
 
+.PHONY: test-library-batch test-replaygain
+test-library-batch: build_host/system/db/sqlite3_impl.o
+	@mkdir -p build_host/tests
+	$(CC) -O2 -Wall -D_FILE_OFFSET_BITS=64 -I. -Ilvgl -DLV_CONF_INCLUDE_SIMPLE=1 \
+		-ffunction-sections -fdata-sections \
+		tests/library_batch_tests.c \
+		src/system/library/cue.c \
+		src/system/core/config.c \
+		src/system/core/utils.c \
+		src/system/core/logging.c \
+		build_host/system/db/sqlite3_impl.o \
+		-Wl,--gc-sections -lpthread -lm -ldl -o build_host/tests/library_batch_tests
+	./build_host/tests/library_batch_tests
+
+test-replaygain:
+	@mkdir -p build_host/tests
+	$(CC) -O2 -Wall -I. -ffunction-sections -fdata-sections tests/replaygain_tests.c \
+		-Wl,--gc-sections -lm -o build_host/tests/replaygain_tests
+	./build_host/tests/replaygain_tests
+
 test-os-features:
 	@mkdir -p build_host/tests
 	$(CC) -O2 -Wall -D_GNU_SOURCE -I. -Ilvgl -DLV_CONF_INCLUDE_SIMPLE=1 \
@@ -350,7 +370,7 @@ test-fatcheck:
 	./build_host/tests/fatcheck_tests
 
 .PHONY: check
-check: test-nowplaying test-arcade-contacts test-listening-stats test-smart-mix test-os-features test-bootmark test-fatcheck test-otanotes
+check: test-library-batch test-replaygain test-nowplaying test-arcade-contacts test-listening-stats test-smart-mix test-os-features test-bootmark test-fatcheck test-otanotes
 	python3 ../scripts/check_languages.py
 	python3 -m unittest discover -s ../sonix-packer/tests
 

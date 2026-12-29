@@ -356,6 +356,9 @@ void sonixlink_set_thumbs_path(const char *path) {
 	pthread_mutex_unlock(&lock);
 }
 
+// The worker sleeps on this while SonixLink is off.
+static pthread_cond_t enabled_wake = PTHREAD_COND_INITIALIZER;
+
 bool sonixlink_get_enabled(void) {
 	pthread_mutex_lock(&lock);
 	bool on = enabled;
@@ -366,6 +369,7 @@ bool sonixlink_get_enabled(void) {
 void sonixlink_set_enabled(bool on) {
 	pthread_mutex_lock(&lock);
 	enabled = on;
+	pthread_cond_signal(&enabled_wake);
 	pthread_mutex_unlock(&lock);
 	config_set_int("wireless", "sonixlink", on ? 1 : 0);
 	config_save();
@@ -1407,6 +1411,7 @@ static void route_favourites(client_t *c) {
 
 	sqlite3 *db = NULL;
 	if (path[0] && sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+		sqlite3_busy_timeout(db, 1000);
 		sqlite3_stmt *st = NULL;
 		if (sqlite3_prepare_v2(db, "SELECT path,name,artist FROM FAVOURITES ORDER BY added_at DESC", -1, &st, NULL) ==
 			SQLITE_OK) {
@@ -2990,7 +2995,11 @@ static void *sonixlink_worker(void *unused) {
 				pthread_mutex_unlock(&lock);
 				printf("sonixlink: off\n");
 			}
-			usleep(300 * 1000);
+			pthread_mutex_lock(&lock);
+			while (!enabled) {
+				pthread_cond_wait(&enabled_wake, &lock);
+			}
+			pthread_mutex_unlock(&lock);
 			continue;
 		}
 

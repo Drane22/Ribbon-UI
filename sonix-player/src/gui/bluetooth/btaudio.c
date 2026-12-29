@@ -563,6 +563,7 @@ void btaudio_init(gui_config_t *cfg) {
 
 	poll_timer = lv_timer_create(poll_cb, BTAUDIO_POLL_MS, NULL);
 	lv_timer_pause(poll_timer);
+	power_slow_in_standby(poll_timer, 2000); // a page left open keeps this running in the dark
 
 	// This one is never paused: the output can change while the user is on the
 	// player, which is exactly when they would like to keep hearing the music.

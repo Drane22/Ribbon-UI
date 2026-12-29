@@ -21,6 +21,7 @@
 #include "src/gui/shell/topbar.h"
 #include "src/system/bluetooth/bluetooth.h"
 #include "src/system/core/lang.h"
+#include "src/system/device/power.h"
 
 lv_obj_t *btsettings_screen;
 
@@ -790,7 +791,11 @@ static lv_obj_t *make_section(lv_obj_t *container, const char *title, lv_obj_t *
 	return box;
 }
 
+// The rows carry colours of their own: the poll draws them again.
+static void refresh_theme(void) { drawn_serial = 0xFFFFFFFFu; }
+
 void btsettings_init(gui_config_t *cfg) {
+	theme_register_refresh(refresh_theme);
 	lv_obj_t *container = settingsrow_page(btsettings_screen, cfg, "bluetooth");
 	settingsrow_title_corner_slots(settingsrow_page_title(btsettings_screen), cfg, 3);
 
@@ -829,6 +834,7 @@ void btsettings_init(gui_config_t *cfg) {
 
 	poll_timer = lv_timer_create(poll_cb, BT_PAGE_POLL_MS, NULL);
 	lv_timer_pause(poll_timer);
+	power_slow_in_standby(poll_timer, 2000); // a page left open keeps this running in the dark
 
 	lv_obj_add_event_cb(btsettings_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	lv_obj_add_event_cb(btsettings_screen, switched_elsewhere_cb, LV_EVENT_REFRESH, NULL);

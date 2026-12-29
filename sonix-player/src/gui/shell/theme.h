@@ -97,7 +97,17 @@ int theme_get_accent(void);
 void theme_set_accent(int index);
 
 // Picks a specific theme rather than flipping; no-op when already active.
+// This is somebody choosing, so it also ends the automatic mode below.
 void theme_set_dark(bool dark);
+
+// Automatic: light by day and dark by night, on the clock's local time, from
+// `[ui] theme_light_from` to `[ui] theme_light_to` (hours, 7 and 19 unless
+// set). Until the clock has been set the theme stays as it is.
+bool theme_auto(void);
+void theme_set_auto(bool on);
+
+// Applies the hour. Cheap when there is nothing to change.
+void theme_auto_tick(void);
 
 // The dynamic tint (Appearance > Dynamic tint): the neutral colours --
 // backgrounds, cards, the status bar -- borrow the accent's hue, the way

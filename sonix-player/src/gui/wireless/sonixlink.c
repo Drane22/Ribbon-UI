@@ -978,6 +978,7 @@ void sonixlink_page_init(gui_config_t *cfg) {
 
 	page_timer = lv_timer_create(page_poll_cb, PAGE_POLL_MS, NULL);
 	lv_timer_pause(page_timer);
+	power_slow_in_standby(page_timer, 2000); // a page left open keeps this running in the dark
 
 	// This one never stops: it is the bridge between the network thread and
 	// playback, and the app pressing next while another page is open still has

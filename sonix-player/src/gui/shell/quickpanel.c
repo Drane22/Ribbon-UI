@@ -21,6 +21,7 @@
 #include "src/gui/wireless/sonixlink.h"
 #include "src/gui/wireless/wifitransfer.h"
 #include "src/gui/shell/theme.h"
+#include "src/gui/settings/appearance.h"
 #include "src/gui/shell/toast.h"
 #include "src/system/playback/audiobook.h"
 #include "src/system/streaming/podcast.h"
@@ -129,6 +130,7 @@ static lv_obj_t *sleep_podcast_btn;
 static lv_obj_t *wifi_transfer_btn;
 static lv_obj_t *gapless_btn;
 static lv_obj_t *bitperfect_btn;
+static lv_obj_t *theme_btn;
 
 // ---------------------------------------------------------------------------
 // Which buttons the panel carries, and where
@@ -164,6 +166,7 @@ static const char *const button_key[QP_BTN_COUNT] = {
 	[QP_BTN_WIFI_TRANSFER] = "wifi_transfer",
 	[QP_BTN_GAPLESS] = "gapless",
 	[QP_BTN_BITPERFECT] = "bit_perfect",
+	[QP_BTN_THEME] = "theme",
 };
 
 static const char *const button_tag[QP_BTN_COUNT] = {
@@ -184,6 +187,7 @@ static const char *const button_tag[QP_BTN_COUNT] = {
 	[QP_BTN_WIFI_TRANSFER] = "wifitransfer_title",
 	[QP_BTN_GAPLESS] = "musicsettings_gapless_playback",
 	[QP_BTN_BITPERFECT] = "quickpanel_bit_perfect",
+	[QP_BTN_THEME] = "quickpanel_dark_mode",
 };
 
 static uint8_t slots[QP_SLOT_COUNT];  // the grid, QP_BTN_NONE where it is empty
@@ -981,6 +985,23 @@ static void style_controls_panel(void) {
 	}
 }
 
+// The colours set by hand. A sheet that is down gets them as it comes up.
+static void paint_theme(void) {
+	style_controls_panel();
+	theme_apply_slider_knob(brightness_slider);
+	if (expand_pill) {
+		lv_obj_set_style_bg_color(expand_pill, theme()->text_primary, 0);
+	}
+}
+
+static void refresh_theme(void) {
+	if (veil && !lv_obj_is_hidden(veil)) {
+		paint_theme();
+		refresh_now_playing_card();
+		refresh_audio_buttons();
+	}
+}
+
 static void panel_prepare(void) {
 	long max = power_get_max_brightness();
 	if (max <= 0) {
@@ -992,20 +1013,15 @@ static void panel_prepare(void) {
 		value = max;
 	}
 	lv_slider_set_value(brightness_slider, (int32_t)value, LV_ANIM_OFF);
-	style_controls_panel();
-	// The sheet is built once at startup, so the knob outline has to be reapplied
-	// for whichever theme is live now; otherwise it keeps the ring (or lack of
-	// one) it was created with.
-	theme_apply_slider_knob(brightness_slider);
+	// The sheet is built once at startup, so what a style cannot carry has to be
+	// reapplied for whichever theme is live now.
+	paint_theme();
 
 	refresh_now_playing_card();
 	refresh_audio_buttons();
 
 	// The sheet always comes in folded, as Android's does.
 	expand_to(0, false);
-	if (expand_pill) {
-		lv_obj_set_style_bg_color(expand_pill, theme()->text_primary, 0);
-	}
 
 	lv_obj_set_hidden(veil, false);
 	lv_obj_move_foreground(veil);
@@ -1431,12 +1447,12 @@ static void order_load(void) {
 		}
 		// Crossfade, which the migration below is taking out on purpose, and the
 		// buttons that arrive into a panel already holding eight: DLNA, the three
-		// sleep timers, Wi-Fi transfer, gapless and bit-perfect. Appending them would change a
+		// sleep timers, Wi-Fi transfer, gapless, bit-perfect and dark mode. Appending them would change a
 		// panel nobody asked to change, so they wait among the unused ones, where
 		// the settings page shows them.
 		bool waits = i == QP_BTN_DLNA || i == QP_BTN_SLEEP_MUSIC || i == QP_BTN_SLEEP_AUDIOBOOK ||
 					 i == QP_BTN_SLEEP_PODCAST || i == QP_BTN_WIFI_TRANSFER || i == QP_BTN_GAPLESS ||
-					 i == QP_BTN_BITPERFECT;
+					 i == QP_BTN_BITPERFECT || i == QP_BTN_THEME;
 		if ((saved_version < 2 && i == QP_BTN_FADE) || waits) {
 			hidden[hidden_n++] = (uint8_t)i;
 		} else {
@@ -1557,6 +1573,8 @@ static lv_obj_t *button_widget(quickpanel_button_t which) {
 		return gapless_btn;
 	case QP_BTN_BITPERFECT:
 		return bitperfect_btn;
+	case QP_BTN_THEME:
+		return theme_btn;
 	default:
 		return NULL;
 	}
@@ -1773,6 +1791,8 @@ const lv_image_dsc_t *quickpanel_button_icon(quickpanel_button_t button) {
 		return &icon_gapless_on_quick;
 	case QP_BTN_BITPERFECT:
 		return &icon_bitperfect_quick;
+	case QP_BTN_THEME:
+		return &icon_theme_quick;
 	default:
 		return &icon_wifi;
 	}
@@ -1845,6 +1865,7 @@ static bool sleep_timer_armed(sleeptimer_kind_t kind);
 // Repaints every round control from the state it switches, so the panel shows
 // the truth even when the setting was changed somewhere else.
 static void refresh_audio_buttons(void) {
+	quick_button_set_on(theme_btn, theme_is_dark());
 	quick_button_set_on(eq_btn, eq_get_enabled());
 	quick_button_set_on(mseb_btn, mseb_get_enabled());
 	quick_button_set_on(wifi_btn, wifi_get_enabled());
@@ -2274,6 +2295,18 @@ static void bitperfect_page_cb(lv_event_t *e) {
 	open_page(soundsettings_screen);
 }
 
+// Dark or light: a tap flips it, a hold opens Appearance. The panel repaints
+// from refresh_theme().
+static void theme_clicked_cb(lv_event_t *e) {
+	(void)e;
+	if (long_press_consumed) {
+		long_press_consumed = false;
+		return;
+	}
+	theme_set_dark(!theme_is_dark());
+	toggled();
+}
+
 static void gain_clicked_cb(lv_event_t *e) {
 	(void)e;
 	if (long_press_consumed) {
@@ -2543,6 +2576,10 @@ void quickpanel_init(gui_config_t *cfg) {
 	bitperfect_btn = make_quick_button(row, QP_BTN_BITPERFECT);
 	lv_obj_add_event_cb(bitperfect_btn, bitperfect_clicked_cb, LV_EVENT_CLICKED, NULL);
 	lv_obj_add_event_cb(bitperfect_btn, bitperfect_page_cb, LV_EVENT_LONG_PRESSED, NULL);
+
+	theme_btn = make_quick_button(row, QP_BTN_THEME);
+	lv_obj_add_event_cb(theme_btn, theme_clicked_cb, LV_EVENT_CLICKED, NULL);
+	lv_obj_add_event_cb(theme_btn, open_page_cb, LV_EVENT_LONG_PRESSED, appearance_screen);
 
 	bright_row = lv_obj_create(controls_card);
 	lv_obj_set_size(bright_row, lv_pct(100), BRIGHT_ROW_H);
@@ -2878,6 +2915,9 @@ void quickpanel_init(gui_config_t *cfg) {
 	order_load();
 	order_apply();
 
+	theme_register_refresh(refresh_theme);
+
 	poll_timer = lv_timer_create(poll_cb, PANEL_POLL_MS, NULL);
 	lv_timer_pause(poll_timer);
+	power_slow_in_standby(poll_timer, 2000); // a page left open keeps this running in the dark
 }

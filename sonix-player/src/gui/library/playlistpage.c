@@ -1297,7 +1297,10 @@ static void add_smart_mix_row(int i) {
 	lv_obj_set_style_text_font(sub, &font_ui_16, 0);
 }
 
+static bool rows_stale; // the theme changed under them
+
 static void rebuild_rows(void) {
+	rows_stale = false;
 	rows_revision = library_revision(LIBRARY_LIST_PLAYLIST);
 	lv_obj_clean(list);
 
@@ -1456,12 +1459,23 @@ void playlistpage_add_tracks(const char *const *paths, int count) {
 
 static void screen_loaded_cb(lv_event_t *e) {
 	(void)e;
-	if (rows_revision != library_revision(LIBRARY_LIST_PLAYLIST)) {
+	if (rows_stale || rows_revision != library_revision(LIBRARY_LIST_PLAYLIST)) {
 		rebuild_rows();
 	}
 }
 
+// The rows carry the accent as it was when they were built.
+static void refresh_theme(void) {
+	if (lv_screen_active() == playlistpage_screen) {
+		rebuild_rows();
+	} else {
+		rows_stale = true; // on the way back in
+	}
+}
+
 void playlistpage_init(gui_config_t *cfg) {
+	theme_register_refresh(refresh_theme);
+
 	config = cfg;
 
 	playlistpage_screen = lv_obj_create(NULL);
@@ -1599,7 +1613,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	import_action = lv_btn_create(import_layer);
 	lv_obj_set_size(import_action, cfg->screen_width - 2 * cfg->padding, 62);
 	lv_obj_align(import_action, LV_ALIGN_BOTTOM_MID, 0, -cfg->padding);
-	lv_obj_set_style_bg_color(import_action, theme()->accent, 0);
+	lv_obj_add_style(import_action, &theme_style_accent_bg, 0);
 	lv_obj_set_style_border_width(import_action, 0, 0);
 	lv_obj_set_style_shadow_width(import_action, 0, 0);
 	lv_obj_set_style_radius(import_action, 12, 0);
@@ -1608,7 +1622,7 @@ void playlistpage_init(gui_config_t *cfg) {
 	import_action_label = lv_label_create(import_action);
 	lv_label_set_text(import_action_label, tr("playlist_import"));
 	lv_obj_set_style_text_font(import_action_label, &font_ui_24, 0);
-	lv_obj_set_style_text_color(import_action_label, theme()->accent_ink, 0);
+	lv_obj_add_style(import_action_label, &theme_style_accent_ink, 0);
 	lv_obj_center(import_action_label);
 
 	int import_top = content_top;

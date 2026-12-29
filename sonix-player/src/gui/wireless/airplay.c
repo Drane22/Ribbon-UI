@@ -16,6 +16,7 @@
 #include "src/system/remote/airplay.h"
 #include "src/system/core/lang.h"
 #include "src/system/net/wifi.h"
+#include "src/system/device/power.h"
 
 lv_obj_t *airplay_screen;
 
@@ -287,6 +288,7 @@ void airplay_page_init(gui_config_t *cfg) {
 
 	poll_timer = lv_timer_create(poll_cb, AP_POLL_MS, NULL);
 	lv_timer_pause(poll_timer);
+	power_slow_in_standby(poll_timer, 2000); // a page left open keeps this running in the dark
 
 	lv_obj_add_event_cb(airplay_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	lv_obj_add_event_cb(airplay_screen, switched_elsewhere_cb, LV_EVENT_REFRESH, NULL);

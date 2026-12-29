@@ -33,6 +33,7 @@
 #include "src/system/audio/usbdac.h"
 #include "src/system/net/wifi.h"
 #include "src/system/net/wifitransfer.h"
+#include "src/gui/shell/switcher.h"
 
 // The battery bitmaps are rendered from 24x24 SVGs at this size. The shell is
 // drawn by the icon; the charge level is a plain rectangle behind it, showing
@@ -216,18 +217,27 @@ static void update_battery_indicator(int percent, bool charging) {
 // show, so it reads as blank rather than as 1970.
 void topbar_refresh_clock(void) { clocklabel_refresh(clock_label); }
 
+// Not under a drag, which shows a picture of the page in the old colours.
+static void follow_clock_theme(void) {
+	if (!switcher_back_drag_active() && !player_sheet_drag_active()) {
+		theme_auto_tick();
+	}
+}
+
 static void clock_timer_cb(lv_timer_t *timer) {
 	(void)timer;
 	// A time zone the network has just located goes in place first, so the
 	// bar shows the time in it.
 	clock_poll();
 	topbar_refresh_clock();
+	follow_clock_theme();
 }
 
 static void clock_changed_cb(void *unused) {
 	(void)unused;
 	clock_poll();
 	topbar_refresh_clock();
+	follow_clock_theme();
 }
 
 // From the network attempt's thread: onto this one.

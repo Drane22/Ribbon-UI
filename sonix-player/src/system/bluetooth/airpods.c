@@ -911,7 +911,10 @@ static void *airpods_worker(void *unused) {
 
 		pthread_mutex_lock(&lock);
 		bool work = stopping || strcmp(want_mac, have_mac) != 0;
-		if (!work) {
+		if (!work && !have_mac[0]) {
+			// Nothing connected, so nothing to try again.
+			pthread_cond_wait(&wake, &lock);
+		} else if (!work) {
 			struct timespec deadline;
 			deadline_in_ms(&deadline, RETRY_MS);
 			pthread_cond_timedwait(&wake, &lock, &deadline);

@@ -16,6 +16,7 @@
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/keyboard.h"
+#include "src/gui/library/browser.h"
 #include "src/gui/library/imageview.h"
 #include "src/gui/library/textview.h"
 #include "src/gui/nowplaying/coverflow.h"
@@ -653,6 +654,38 @@ static void menu_delete_action(void *user) {
 	confirm_show(question, NULL, "delete", delete_confirmed, NULL);
 }
 
+// Which kind menu_playlist() was asked for, until the question is answered.
+static bool playlist_per_subfolder;
+
+static void playlist_confirmed(void *user) {
+	(void)user;
+	char full[PATH_MAX_LEN + NAME_MAX + 2];
+	if (acting_on[0] && child_path(acting_on, full, sizeof(full))) {
+		browser_playlist_from_folder(full, playlist_per_subfolder);
+	}
+	acting_on[0] = '\0';
+}
+
+// Asked first because it replaces playlists of the same names.
+static void menu_playlist(bool per_subfolder) {
+	playlist_per_subfolder = per_subfolder;
+	char message[NAME_MAX + 400];
+	snprintf(message, sizeof(message),
+			 tr(per_subfolder ? "files_make_playlists_note" : "files_make_playlist_note"), acting_on);
+	confirm_show(per_subfolder ? "files_make_playlists" : "files_make_playlist", message, NULL, playlist_confirmed,
+				 NULL);
+}
+
+static void menu_playlist_action(void *user) {
+	(void)user;
+	menu_playlist(false);
+}
+
+static void menu_playlists_action(void *user) {
+	(void)user;
+	menu_playlist(true);
+}
+
 static void name_layer_show(const char *heading, const char *initial) {
 	lv_label_set_text(name_heading, tr(heading));
 	lv_textarea_set_text(name_field, initial ? initial : "");
@@ -953,8 +986,11 @@ static void entry_menu_cb(lv_event_t *e) {
 		{"files_move_to", menu_move_action, NULL, false},
 		{"files_copy_to", menu_copy_action, NULL, false},
 		{"delete", menu_delete_action, NULL, false},
+		// Folders only.
+		{"files_make_playlist", menu_playlist_action, NULL, false},
+		{"files_make_playlists", menu_playlists_action, NULL, false},
 	};
-	popover_show(lv_event_get_target(e), items, 4);
+	popover_show(lv_event_get_target(e), items, entries[index].dir ? 6 : 4);
 }
 
 static void row_clicked_cb(lv_event_t *e) {

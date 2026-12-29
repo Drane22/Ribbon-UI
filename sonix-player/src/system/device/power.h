@@ -200,6 +200,15 @@ void power_shutdown(void);
 void power_restart(void);
 void power_notify_long_press(void);
 
+// The power key held for a moment (POWER_MENU_PRESS_MS): opens the power menu,
+// lighting the screen first when it is dark. Any thread.
+void power_notify_menu_press(void);
+
+// What the interface does with the two holds, on the UI thread: `menu` for the
+// short one, `off` for the long one. Without `off` a long hold shuts down
+// directly.
+void power_set_hold_hooks(void (*menu)(void), void (*off)(void));
+
 // Forbids or allows charging outright, on top of the percentage limit. Used by
 // DAC mode, where the point of not charging is to keep the charger's noise off
 // the cable. Stopping the charger takes three writes in a set order -- see

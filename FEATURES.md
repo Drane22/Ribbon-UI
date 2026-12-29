@@ -41,6 +41,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **Favourites** and **Most played** - the player counts how many times you listen to every track.
 - **Selection** - long press a track, album or artist to select more, then add them all to the queue, to the favourites or to a playlist, or remove them from a playlist.
 - **Delete tracks** from the card, after asking (turn it on in the settings first).
+- **Playlists from folders** - in More → File manager, the three dots beside a folder make one playlist from everything in it, or one for each folder inside. On a computer, `scripts/make_playlists.py` does the same on the card.
 - **Playlists** - create, rename, reorder and delete. You can back them up to the card as `.m3u` files that other players can read, and import `.m3u` playlists back, even when some files were moved.
 
 ## Playback
@@ -182,7 +183,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 
 ## Screen and appearance
 
-- **Dark and light theme**, accent colours, and a **dynamic tint** that colours the whole interface with the accent.
+- **Dark and light theme** (or **Auto**: light by day, dark by night), accent colours, and a **dynamic tint** that colours the whole interface with the accent. A **Dark mode** button can go in the control centre (Settings → More → Control centre).
 - **Text size** normal or large, **rounded corners**, battery percentage, and clock on the left, in the centre, on the right or hidden.
 - **Brightness** down to 1%, **screen-off time**, **double tap to wake**, and **rotate the screen** by 180°.
 - **Screensaver** - shows the cover of what is playing over a blurred album backdrop, or pictures from the `Screensaver` folder.
@@ -198,7 +199,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **Charge limit** - stop charging before 100% to make the battery last longer: at about 80% or about 70% on the R1, or anywhere from 60% to 100% on the R3 Pro II (the lower settings suit a player that lives on the cable). On the R1 you can also limit the charging current to 500 mA.
 - **Low battery** - a warning at 7%, and at 3% the player turns itself off with a 10 second countdown, also in standby, so the cell is never run completely flat.
 - **LED** - on or off, and off in standby.
-- **Physical power button** - hold for 5 seconds to shut down. Use Settings → System → Restart to reboot.
+- **Physical power button** - hold for a moment to open the power menu: power off or restart. Hold for 5 seconds to shut down directly. Settings → System has both too.
 
 ## System
 

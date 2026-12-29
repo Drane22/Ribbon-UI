@@ -24,6 +24,7 @@
 #include "src/system/net/wifitransfer.h"
 #include "src/system/streaming/radio.h"
 #include "src/system/streaming/streamturn.h"
+#include "src/system/device/power.h"
 
 lv_obj_t *wifitransfer_screen;
 
@@ -535,6 +536,7 @@ void wifitransfer_page_init(gui_config_t *cfg) {
 
 	poll_timer = lv_timer_create(poll_cb, WT_POLL_MS, NULL);
 	lv_timer_pause(poll_timer);
+	power_slow_in_standby(poll_timer, 2000); // a page left open keeps this running in the dark
 
 	lv_obj_add_event_cb(wifitransfer_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	lv_obj_add_event_cb(wifitransfer_screen, screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);

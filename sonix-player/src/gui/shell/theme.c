@@ -3,10 +3,12 @@
 #include "theme.h"
 
 #include "src/system/device/bootlogo.h"
+#include "src/system/device/clock.h"
 #include "src/system/core/config.h"
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 lv_style_t theme_style_screen;
 lv_style_t theme_style_panel;
@@ -264,6 +266,27 @@ static void apply_palette(void) {
 	lv_style_set_bg_color(&theme_style_slider_track, active->text_secondary);
 }
 
+static bool auto_mode;
+
+static int config_hour(const char *key, int fallback) {
+	int hour = (int)config_get_int("ui", key, fallback);
+	return hour < 0 || hour > 23 ? fallback : hour;
+}
+
+// What the hour asks for, or `otherwise` while there is no telling.
+static bool dark_by_clock(bool otherwise) {
+	time_t now = time(NULL);
+	struct tm local;
+	if (!clock_is_set() || !localtime_r(&now, &local)) {
+		return otherwise;
+	}
+	int from = config_hour("theme_light_from", 7);
+	int to = config_hour("theme_light_to", 19);
+	bool light = from <= to ? local.tm_hour >= from && local.tm_hour < to
+							: local.tm_hour >= from || local.tm_hour < to;
+	return !light;
+}
+
 void theme_init(void) {
 	lv_style_init(&theme_style_screen);
 	lv_style_set_bg_opa(&theme_style_screen, LV_OPA_COVER);
@@ -311,6 +334,11 @@ void theme_init(void) {
 
 	// Whatever was chosen last time. Dark is the default for a first boot.
 	dark_selected = config_get_bool("ui", "dark_theme", true);
+	auto_mode = config_get_bool("ui", "theme_auto", false);
+	if (auto_mode) {
+		dark_selected = dark_by_clock(dark_selected);
+		config_set_bool("ui", "dark_theme", dark_selected); // what the boot splash reads
+	}
 
 	// The accent as it was left; both palettes carry the same one.
 	accent_index = (int)config_get_int("ui", "accent", 0);
@@ -377,7 +405,29 @@ void theme_bind_artwork(lv_obj_t *image, const lv_image_dsc_t *src) {
 	lv_obj_add_event_cb(image, refresh_artwork, LV_EVENT_STYLE_CHANGED, NULL);
 }
 
+bool theme_auto(void) { return auto_mode; }
+
+void theme_auto_tick(void) {
+	if (auto_mode && dark_by_clock(active->dark) != active->dark) {
+		theme_toggle();
+	}
+}
+
+static void auto_mode_save(bool on) {
+	if (auto_mode != on) {
+		auto_mode = on;
+		config_set_bool("ui", "theme_auto", on);
+		config_save();
+	}
+}
+
+void theme_set_auto(bool on) {
+	auto_mode_save(on);
+	theme_auto_tick();
+}
+
 void theme_set_dark(bool dark) {
+	auto_mode_save(false);
 	if (active->dark == dark) {
 		return;
 	}

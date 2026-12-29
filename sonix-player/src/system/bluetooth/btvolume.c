@@ -468,7 +468,10 @@ static void *btvolume_worker(void *unused) {
 		path_live = conn != NULL && have_path[0] && state != BTV_IDLE && !bus_broken;
 		bool work = stopping || pending_local >= 0 || pending_remote >= 0 || bus_reset ||
 					strcmp(want_path, have_path) != 0 || want_sync != have_sync;
-		if (!work) {
+		if (!work && !conn && !have_path[0]) {
+			// No headphones: every change that matters signals.
+			pthread_cond_wait(&wake, &lock);
+		} else if (!work) {
 			struct timespec deadline;
 			deadline_in_ms(&deadline, wait_ms);
 			pthread_cond_timedwait(&wake, &lock, &deadline);

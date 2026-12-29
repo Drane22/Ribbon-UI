@@ -24,4 +24,8 @@ void gearboyplay_open(const char *rom_path, const char *title);
 // it paused one.
 bool gearboyplay_pause_for_screen_off(void);
 
+// Stops a loaded game before the power goes, which is what writes its cartridge
+// save to the card. Does nothing without one.
+void gearboyplay_stop_for_power_off(void);
+
 #endif /* GUI_GEARBOYPLAY_H */
